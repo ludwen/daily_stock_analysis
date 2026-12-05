@@ -1,0 +1,81 @@
+# ===================================
+# A股自选股智能分析系统 - Docker Compose（官方 GHCR 镜像，免本地 build）
+# ===================================
+#
+# 前置：在仓库根目录准备 .env（cp .env.example .env，至少配置 LLM）
+#
+# 使用方式:
+#   Web/API:  docker compose -f ./docker/docker-compose.ghcr.yml up -d server
+#   定时任务: docker compose -f ./docker/docker-compose.ghcr.yml up -d analyzer
+#   同时启动: docker compose -f ./docker/docker-compose.ghcr.yml up -d analyzer server
+#
+# 固定版本（生产建议，勿长期 pinned 在 latest）:
+#   set DSA_IMAGE=ghcr.io/zhulinsen/daily_stock_analysis:v3.13.0   # Windows CMD
+#   $env:DSA_IMAGE="ghcr.io/zhulinsen/daily_stock_analysis:v3.13.0"  # PowerShell
+#   docker compose -f ./docker/docker-compose.ghcr.yml pull server
+#   docker compose -f ./docker/docker-compose.ghcr.yml up -d server
+#
+# 镜像地址可通过环境变量 DSA_IMAGE 覆盖，默认:
+#   ghcr.io/zhulinsen/daily_stock_analysis:latest
+
+name: daily-stock-analysis
+
+x-common: &common
+  image: ${DSA_IMAGE:-ghcr.io/zhulinsen/daily_stock_analysis:latest}
+  pull_policy: missing
+  restart: unless-stopped
+
+  # 环境变量（从 .env 文件加载）。不要将 ../.env 作为单文件 volume 挂载到 /app/.env，
+  # 否则 Docker mount point 会阻止配置保存时的 os.replace 原子更新。
+  env_file:
+    - ../.env
+
+  volumes:
+    - ../data:/app/data
+    - ../logs:/app/logs
+    - ../reports:/app/reports
+    - ../strategies:/app/strategies:ro
+    # Longbridge OAuth token cache persistence; entrypoint repairs container-side ownership for dsa user.
+    # Create ../longbridge_tokens on the host before copying an authorized token cache into it.
+    - ../longbridge_tokens:/home/dsa/.longbridge
+    # 如需覆盖前端静态资源，可挂载本地 static 目录
+    # - ../static:/app/static:ro
+
+  environment:
+    - TZ=Asia/Shanghai
+
+    # Web/API service bind address (must be 0.0.0.0 inside container)
+    - WEBUI_HOST=0.0.0.0
+    # API_PORT 从 .env 文件读取，无需在此硬编码
+
+    # 代理设置（如果需要）
+    # - http_proxy=http://host.docker.internal:10808
+    # - https_proxy=http://host.docker.internal:10808
+  logging:
+    driver: "json-file"
+    options:
+      max-size: "10m"
+      max-file: "3"
+  # 资源限制：完整分析建议 1G+；512M 仅适合轻量 Web/API、单股、低并发场景，
+  # 且建议设置 MAX_WORKERS=1 并避免同时启动 analyzer 和 server。
+  deploy:
+    resources:
+      limits:
+        memory: 1G
+      reservations:
+        memory: 512M
+
+services:
+  # 定时任务模式（镜像默认 CMD 为 --schedule，此处显式声明便于阅读）
+  analyzer:
+    <<: *common
+    container_name: stock-analyzer
+    command: ["python", "main.py", "--schedule"]
+
+  # FastAPI 模式
+  server:
+    <<: *common
+    container_name: stock-server
+    command: ["python", "main.py", "--serve-only", "--host", "0.0.0.0", "--port", "${API_PORT:-8000}"]
+    ports:
+      - "${API_PORT:-8000}:${API_PORT:-8000}"
