@@ -1473,9 +1473,35 @@ PUSHOVER_API_TOKEN=your_api_token
 
 若日志出现 `RemoteDisconnected`、`push2his.eastmoney.com` 连接被关闭等，多为东财限流。建议：
 
-1. 在 `.env` 中设置 `ENABLE_EASTMONEY_PATCH=true`
+1. 在 `.env` 中设置 `ENABLE_EASTMONEY_PATCH=true`（注意：该补丁对每个东财请求随机休眠 1-4 秒，只适合少量自选股；全市场选股不建议开启）
 2. 将 `MAX_WORKERS=1` 降低并发
 3. 若已配置 Tushare，可优先使用 Tushare 数据源
+4. 启用独立数据服务容器（见下节）：它是唯一出网进程，可按渠道独立限流并合并重复请求
+
+### 数据服务（独立容器，唯一出网进程）
+
+数据获取可以收口到一个独立的 `data-service` 容器，所有上游请求都从该进程发出，因此「同一渠道同时只调用一次」在全系统范围内成立，不再依赖「只跑一个容器」的部署约定。
+
+```bash
+docker compose -f ./docker/docker-compose.ghcr.yml up -d data-service server
+```
+
+`data-service` 不映射宿主机端口，只在容器网络内可达。`server` 与 `analyzer` 通过 `DATA_SERVICE_URL` 访问它。
+
+关键配置：
+
+- `DATA_SERVICE_MODE`：`http`（默认，独立容器）/ `inproc`（进程内，仅测试与本地调试）
+- `DATA_SERVICE_URL` / `DATA_SERVICE_PORT`：默认 `http://data-service:8100` / `8100`
+- `DATA_SERVICE_MAX_CONCURRENCY_PER_SOURCE`：每渠道并发上限，默认 `1`
+- `BATCH_QUOTE_SOURCES`：参与分片的渠道，默认 `tencent,sina`
+- `BATCH_QUOTE_MAX_PER_REQUEST` / `BATCH_QUOTE_FALLBACK_TO_SINGLE`：单片上限与整批失败降级
+- 每渠道防封延迟：`SINA_RATE_LIMIT_MIN/MAX`、`TENCENT_RATE_LIMIT_MIN/MAX`、`EASTMONEY_RATE_LIMIT_MIN/MAX`、`TUSHARE_RATE_LIMIT_MIN/MAX`，默认随机 2-5 秒
+
+缓存使用独立文件 `data/data_cache.db`，与主库 `data/stock_analysis.db` 完全分离：缓存高频写入不与分析历史争抢写锁，缓存库损坏可直接删除重建，主库不受影响。TTL 由 `DATA_CACHE_TTL_*_SEC` 控制。
+
+新浪/腾讯的实时行情接口本身支持逗号拼接多代码，数据服务批量获取后 100 只股票一次请求约 0.05-0.12 秒（实测）。整批失败时按 `BATCH_QUOTE_FALLBACK_TO_SINGLE` 降级为逐只重试。
+
+详见 [数据服务化改造](data-service-refactor.md)。
 
 ---
 

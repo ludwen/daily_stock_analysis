@@ -76,10 +76,61 @@ def fetch_snapshot_with_fallback(
     cache_ttl_seconds: float = 0.0,
     market: str = "cn",
 ) -> pd.DataFrame:
-    """Try live sources, optionally falling back to the last-good snapshot."""
+    """Try live sources, optionally falling back to the last-good snapshot.
+
+    Concurrent callers requesting the same market with the same source chain
+    share a single fetch through the data-service coalescer, so two screening
+    runs starting together do not each pull the whole market.
+    """
     if market == "us":
         return _fetch_us_snapshot_with_fallback(required_columns)
 
+    from src.data_service.contracts import DataKey, DataType
+    from src.data_service.coalescer import RequestCoalescer
+
+    chain = ",".join(str(source) for source in sources)
+    cache_key = DataKey.build(
+        DataType.MARKET_STATS,
+        f"screening_snapshot:{market}",
+        {"sources": chain},
+    )
+    coalescer = RequestCoalescer.get_instance()
+    try:
+        with coalescer.claim(cache_key) as claim:
+            if claim.owner:
+                return claim.run(
+                    lambda: _fetch_snapshot_with_fallback_inner(
+                        sources,
+                        required_columns=required_columns,
+                        fallback_snapshot_path=fallback_snapshot_path,
+                        fallback_max_age_hours=fallback_max_age_hours,
+                        cache_ttl_seconds=cache_ttl_seconds,
+                        market=market,
+                    )
+                )
+            return claim.result()
+    except Exception as exc:  # noqa: BLE001 - never block screening on coalescing
+        logger.debug("snapshot coalescing unavailable, fetching directly: %s", exc)
+        return _fetch_snapshot_with_fallback_inner(
+            sources,
+            required_columns=required_columns,
+            fallback_snapshot_path=fallback_snapshot_path,
+            fallback_max_age_hours=fallback_max_age_hours,
+            cache_ttl_seconds=cache_ttl_seconds,
+            market=market,
+        )
+
+
+def _fetch_snapshot_with_fallback_inner(
+    sources: list[str],
+    *,
+    required_columns: list[str] | None = None,
+    fallback_snapshot_path: str | Path | None = None,
+    fallback_max_age_hours: float | None = None,
+    cache_ttl_seconds: float = 0.0,
+    market: str = "cn",
+) -> pd.DataFrame:
+    """Original fetch logic, unchanged."""
     errors = []
     required = required_columns or []
     if cache_ttl_seconds > 0:

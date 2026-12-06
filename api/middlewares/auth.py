@@ -25,6 +25,11 @@ EXEMPT_PATHS = frozenset({
     "/docs",
     "/redoc",
     "/openapi.json",
+    # Data-service query endpoints: called container-to-container by
+    # stock-server / stock-analyzer. See docs/data-service-refactor.md.
+    "/api/v1/data/query",
+    "/api/v1/data/batch",
+    "/api/v1/data/describe",
 })
 
 

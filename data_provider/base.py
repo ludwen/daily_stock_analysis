@@ -690,6 +690,32 @@ class DataFetcherManager:
     _fundamental_timeout_lock = RLock()
     _fundamental_timed_out_workers: Dict[Tuple[str, str], int] = {}
 
+    # Process-wide instance, populated by ``get_instance``. Constructing with
+    # an explicit ``fetchers`` list always returns a fresh object so tests and
+    # custom assemblies keep their previous behaviour.
+    _shared_instance: Optional["DataFetcherManager"] = None
+    _shared_instance_lock = RLock()
+
+    @classmethod
+    def get_instance(cls) -> "DataFetcherManager":
+        """Return the shared manager.
+
+        The data service calls this so every consumer reuses one set of
+        fetchers and one set of instance caches instead of the 20+ separate
+        managers the codebase used to create.
+        """
+        if cls._shared_instance is None:
+            with cls._shared_instance_lock:
+                if cls._shared_instance is None:
+                    cls._shared_instance = cls()
+        return cls._shared_instance
+
+    @classmethod
+    def reset_instance(cls) -> None:
+        """Drop the shared manager; tests use this to isolate state."""
+        with cls._shared_instance_lock:
+            cls._shared_instance = None
+
     def __init__(self, fetchers: Optional[List[BaseFetcher]] = None):
         """
         初始化管理器

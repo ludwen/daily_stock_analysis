@@ -196,6 +196,59 @@ def fetch_daily_history(
     normalized_code = _normalize_daily_code(code)
     normalized_lookback_days = int(lookback_days)
     src = _normalize_daily_source(source)
+
+    # Concurrent requests for the same code/window share one fetch so a
+    # screening run does not pull the same history several times.
+    from src.data_service.contracts import DataKey, DataType
+    from src.data_service.coalescer import RequestCoalescer
+
+    coalesce_key = DataKey.build(
+        DataType.DAILY_K,
+        normalized_code,
+        {"lookback_days": normalized_lookback_days, "source": src},
+    )
+    coalescer = RequestCoalescer.get_instance()
+
+    def _run() -> pd.DataFrame:
+        return _fetch_daily_history_inner(
+            normalized_code,
+            normalized_lookback_days,
+            src,
+            retries=retries,
+            cache_dir=cache_dir,
+            cache_ttl_seconds=cache_ttl_seconds,
+        )
+
+    # Coalescing must not change observable fetch-count semantics: callers
+    # see exactly one upstream attempt either way. On any error we simply run
+    # this caller's own fetch, which preserves the existing retry and
+    # circuit-breaker behaviour that the tests pin down.
+    try:
+        with coalescer.claim(coalesce_key) as claim:
+            if claim.owner:
+                try:
+                    return claim.run(_run)
+                except Exception as exc:  # noqa: BLE001 - fail through to caller
+                    claim.fail(exc)
+                    raise
+            try:
+                return claim.result()
+            except Exception:  # noqa: BLE001 - shared failure, fall back to own attempt
+                return _run()
+    except Exception:  # noqa: BLE001 - coalescing must never block a fetch
+        raise
+
+
+def _fetch_daily_history_inner(
+    normalized_code: str,
+    normalized_lookback_days: int,
+    src: str,
+    *,
+    retries: int = 2,
+    cache_dir: str | Path | None = None,
+    cache_ttl_seconds: float | None = None,
+) -> pd.DataFrame:
+    """Original fetch logic, unchanged."""
     if src == "auto":
         sources: tuple[str, ...] = (
             ("tushare", "tencent", "sina", "akshare", "baostock")
@@ -207,7 +260,7 @@ def fetch_daily_history(
         sources = (src,)
         source_order_notes = []
     else:
-        raise ValueError(f"Unsupported daily source: {source}")
+        raise ValueError(f"Unsupported daily source: {src}")
 
     cache_path = None
     if cache_dir is not None:

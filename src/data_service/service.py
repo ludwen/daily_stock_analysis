@@ -1,0 +1,397 @@
+# -*- coding: utf-8 -*-
+"""The orchestrator: cache -> coalesce -> route -> fetch.
+
+Flow for one :class:`DataKey`:
+
+1. cache hit (memory, then the dedicated SQLite file) -> return immediately
+2. otherwise take the coalescer's claim for that key
+3. owner resolves the channel chain from the router and fetches; waiters
+   reuse the owner's result instead of issuing a duplicate request
+4. successful results are written back to the cache
+
+Batch datasets (individual quotes) skip steps 2-3 per key and instead use
+:mod:`src.data_service.batch_quote`, which issues one request per channel
+fragment and writes every symbol into the cache in one pass.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from src.data_service.cache import DataCache
+from src.data_service.coalescer import CoalesceTimeout, RequestCoalescer
+from src.data_service.contracts import (
+    MARKET_SUBJECT,
+    DataKey,
+    DataRequirement,
+    DataResult,
+    DataType,
+)
+from src.data_service.router import DataRouter, get_router
+
+logger = logging.getLogger(__name__)
+
+# Default TTLs in seconds, overridable via DATA_CACHE_TTL_*_SEC.
+_DEFAULT_TTL: Dict[DataType, Optional[float]] = {
+    DataType.DAILY_K: None,          # traded-day based, handled by caller
+    DataType.REALTIME_QUOTE: 60.0,
+    DataType.CHIP: 3600.0,
+    DataType.FUNDAMENTAL: 7200.0,
+    DataType.SECTOR_RANK: 300.0,
+    DataType.CONCEPT_RANK: 300.0,
+    DataType.MARKET_STATS: 300.0,
+    DataType.MAIN_INDICES: 60.0,
+    DataType.LIMIT_UP_POOL: 1800.0,
+    DataType.STOCK_NAME: 86400.0,
+    DataType.BELONG_BOARDS: 3600.0,
+}
+
+_ENV_TTL_BY_TYPE: Dict[DataType, str] = {
+    DataType.DAILY_K: "DATA_CACHE_TTL_DAILY_K_SEC",
+    DataType.REALTIME_QUOTE: "DATA_CACHE_TTL_REALTIME_SEC",
+    DataType.CHIP: "DATA_CACHE_TTL_CHIP_SEC",
+    DataType.SECTOR_RANK: "DATA_CACHE_TTL_RANKING_SEC",
+    DataType.CONCEPT_RANK: "DATA_CACHE_TTL_RANKING_SEC",
+    DataType.MARKET_STATS: "DATA_CACHE_TTL_MARKET_STATS_SEC",
+}
+
+
+def resolve_ttl(data_type: DataType) -> Optional[float]:
+    """TTL for ``data_type``: env override wins, then the table default."""
+    env_name = _ENV_TTL_BY_TYPE.get(data_type)
+    if env_name:
+        raw = os.getenv(env_name)
+        if raw is not None and str(raw).strip() != "":
+            try:
+                value = float(str(raw).strip())
+                return value if value > 0 else None
+            except (TypeError, ValueError):
+                logger.warning("invalid %s=%r, using default", env_name, raw)
+    return _DEFAULT_TTL.get(data_type)
+
+
+@dataclass
+class DataServiceStats:
+    cache_hits: int = 0
+    cache_misses: int = 0
+    fetches: int = 0
+    failures: int = 0
+    coalesced: int = 0
+    last_errors: Dict[str, str] = field(default_factory=dict)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "cache_hits": self.cache_hits,
+            "cache_misses": self.cache_misses,
+            "fetches": self.fetches,
+            "failures": self.failures,
+            "coalesced": self.coalesced,
+            "last_errors": dict(self.last_errors),
+        }
+
+
+# Fetcher signature: (key, channels) -> (payload, source) or None.
+FetchCallable = Callable[[DataKey, Sequence[str]], Optional[tuple]]
+
+
+class DataService:
+    """Single entry point for every dataset read."""
+
+    _instance: Optional["DataService"] = None
+    _instance_lock = None
+
+    def __init__(
+        self,
+        *,
+        cache: Optional[DataCache] = None,
+        coalescer: Optional[RequestCoalescer] = None,
+        router: Optional[DataRouter] = None,
+    ) -> None:
+        self._cache = cache or DataCache.get_instance()
+        self._coalescer = coalescer or RequestCoalescer.get_instance()
+        self._router = router or get_router()
+        self._stats = DataServiceStats()
+        self._fetchers: Dict[DataType, FetchCallable] = {}
+        self._batch_fetcher_factory: Optional[Callable[[], Any]] = None
+
+    # -- registration ------------------------------------------------------
+
+    def register_fetcher(self, data_type: DataType | str, fetcher: FetchCallable) -> None:
+        """Bind a concrete fetch implementation to a dataset."""
+        self._fetchers[DataType.coerce(data_type)] = fetcher
+
+    def register_batch_fetcher_factory(self, factory: Callable[[], Any]) -> None:
+        self._batch_fetcher_factory = factory
+
+    @property
+    def stats(self) -> DataServiceStats:
+        return self._stats
+
+    @property
+    def cache(self) -> DataCache:
+        return self._cache
+
+    @property
+    def router(self) -> DataRouter:
+        return self._router
+
+    # -- single key --------------------------------------------------------
+
+    def get(
+        self,
+        key: DataKey,
+        *,
+        ttl_seconds: Optional[float] = None,
+        force_refresh: bool = False,
+    ) -> DataResult:
+        """Return one dataset, honoring cache, coalescing and the router."""
+        ttl = resolve_ttl(key.data_type) if ttl_seconds is None else ttl_seconds
+
+        if not force_refresh:
+            cached = self._cache.get(key, ttl_seconds=ttl)
+            if cached is not None:
+                self._stats.cache_hits += 1
+                return DataResult(
+                    key=key,
+                    payload=cached.payload,
+                    source=cached.source,
+                    fetched_at=_to_datetime(cached.fetched_at),
+                    quality=cached.quality,
+                )
+        self._stats.cache_misses += 1
+
+        fetch = self._fetchers.get(key.data_type)
+        if fetch is None:
+            return DataResult(
+                key=key,
+                payload=None,
+                error=f"no fetcher registered for {key.data_type.value}",
+                quality="unavailable",
+            )
+
+        channels = self._router.channels_for(key.data_type)
+        try:
+            with self._coalescer.claim(key) as claim:
+                if not claim.owner:
+                    self._stats.coalesced += 1
+                    try:
+                        payload, source = claim.result()
+                    except CoalesceTimeout:
+                        raise
+                else:
+                    payload, source = self._run_fetch(claim, key, channels, fetch)
+        except CoalesceTimeout as exc:
+            self._stats.failures += 1
+            self._record_error(key, str(exc))
+            return DataResult(key=key, payload=None, error=str(exc), quality="timeout")
+        except Exception as exc:
+            self._stats.failures += 1
+            self._record_error(key, str(exc))
+            return DataResult(key=key, payload=None, error=str(exc), quality="failed")
+
+        if payload is None:
+            return DataResult(key=key, payload=None, error="empty payload", quality="empty")
+
+        self._cache.set(key, payload, source=source, ttl_seconds=ttl)
+        return DataResult(
+            key=key,
+            payload=payload,
+            source=source,
+            fetched_at=_to_datetime(time.time()),
+        )
+
+    def _run_fetch(
+        self,
+        claim,
+        key: DataKey,
+        channels: Sequence[str],
+        fetch: FetchCallable,
+    ) -> tuple:
+        def _do_fetch():
+            self._stats.fetches += 1
+            result = fetch(key, channels)
+            if result is None:
+                raise RuntimeError(f"fetcher returned nothing for {key.cache_key}")
+            return result
+
+        return claim.run(_do_fetch)
+
+    # -- batch -------------------------------------------------------------
+
+    def get_many(
+        self,
+        keys: Iterable[DataKey],
+        *,
+        ttl_seconds: Optional[float] = None,
+        force_refresh: bool = False,
+    ) -> Dict[str, DataResult]:
+        """Resolve several keys, batching quote-style datasets.
+
+        Cached hits are served first; everything else is grouped by dataset
+        so batchable types make one request per channel fragment.
+        """
+        key_list: List[DataKey] = list(keys)
+        results: Dict[str, DataResult] = {}
+        pending: Dict[DataType, List[DataKey]] = {}
+
+        for key in key_list:
+            ttl = resolve_ttl(key.data_type) if ttl_seconds is None else ttl_seconds
+            if not force_refresh:
+                cached = self._cache.get(key, ttl_seconds=ttl)
+                if cached is not None:
+                    self._stats.cache_hits += 1
+                    results[key.cache_key] = DataResult(
+                        key=key,
+                        payload=cached.payload,
+                        source=cached.source,
+                        fetched_at=_to_datetime(cached.fetched_at),
+                        quality=cached.quality,
+                    )
+                    continue
+            self._stats.cache_misses += 1
+            pending.setdefault(key.data_type, []).append(key)
+
+        for data_type, group in pending.items():
+            if self._router.is_batchable(data_type) and self._batch_fetcher_factory is not None:
+                results.update(self._fetch_batch(group, ttl_seconds))
+                continue
+            for key in group:
+                results[key.cache_key] = self.get(key, ttl_seconds=ttl_seconds, force_refresh=True)
+
+        return results
+
+    def _fetch_batch(
+        self,
+        keys: Sequence[DataKey],
+        ttl_seconds: Optional[float],
+    ) -> Dict[str, DataResult]:
+        factory = self._batch_fetcher_factory
+        if factory is None:
+            return {}
+        batch_fetcher = factory()
+        codes = [key.subject for key in keys]
+        try:
+            rows = batch_fetcher.fetch_all(codes)
+        except Exception as exc:
+            self._stats.failures += 1
+            logger.warning("[data_service] batch fetch failed: %s", exc)
+            return {
+                key.cache_key: DataResult(key=key, payload=None, error=str(exc), quality="failed")
+                for key in keys
+            }
+
+        self._stats.fetches += 1
+        ttl = resolve_ttl(DataType.REALTIME_QUOTE) if ttl_seconds is None else ttl_seconds
+        results: Dict[str, DataResult] = {}
+        for key in keys:
+            row = rows.get(key.subject)
+            if row is None:
+                results[key.cache_key] = DataResult(
+                    key=key, payload=None, error="not returned by upstream", quality="empty"
+                )
+                continue
+            source = str(row.get("_source") or "")
+            self._cache.set(key, row, source=source, ttl_seconds=ttl)
+            results[key.cache_key] = DataResult(
+                key=key,
+                payload=row,
+                source=source,
+                fetched_at=_to_datetime(time.time()),
+            )
+        return results
+
+    # -- manifest driven ---------------------------------------------------
+
+    def run_manifest(
+        self,
+        requirements: Sequence[DataRequirement],
+        *,
+        ttl_seconds: Optional[float] = None,
+    ) -> Dict[str, DataResult]:
+        """Resolve every requirement in order, degrading optional failures."""
+        results: Dict[str, DataResult] = {}
+        for requirement in requirements:
+            result = self.get(requirement.key, ttl_seconds=requirement.ttl_seconds)
+            results[requirement.key.cache_key] = result
+            if not result.ok:
+                if requirement.required:
+                    logger.info(
+                        "[data_service] required dataset failed: %s (%s)",
+                        requirement.key.cache_key,
+                        result.error,
+                    )
+                else:
+                    logger.debug(
+                        "[data_service] optional dataset skipped: %s (%s)",
+                        requirement.key.cache_key,
+                        result.error,
+                    )
+        return results
+
+    # -- diagnostics -------------------------------------------------------
+
+    def _record_error(self, key: DataKey, message: str) -> None:
+        self._stats.last_errors[key.cache_key] = message
+        if len(self._stats.last_errors) > 50:
+            for stale in list(self._stats.last_errors.keys())[:25]:
+                self._stats.last_errors.pop(stale, None)
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "stats": self._stats.as_dict(),
+            "cache": self._cache.stats(),
+            "coalescer": self._coalescer.stats,
+            "routes": self._router.describe(),
+            "registered": sorted(item.value for item in self._fetchers),
+        }
+
+
+def _to_datetime(epoch: Optional[float]):
+    if epoch is None:
+        return None
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(float(epoch), tz=timezone.utc)
+
+
+_default_service: Optional[DataService] = None
+
+
+def get_data_service() -> DataService:
+    global _default_service
+    if _default_service is None:
+        _default_service = DataService()
+        _register_default_fetchers(_default_service)
+    return _default_service
+
+
+def reset_data_service() -> None:
+    """Drop the singleton; used by tests and on configuration reload."""
+    global _default_service
+    _default_service = None
+
+
+def _register_default_fetchers(service: DataService) -> None:
+    """Wire the real fetchers.
+
+    Imports stay inside the function so the pure modules (contracts, cache,
+    coalescer, queue, rate_limiter) remain importable without the heavy
+    fetcher stack.
+    """
+    from src.data_service.default_fetchers import register_default_fetchers
+
+    register_default_fetchers(service)
+
+
+__all__ = [
+    "DataService",
+    "DataServiceStats",
+    "MARKET_SUBJECT",
+    "get_data_service",
+    "reset_data_service",
+    "resolve_ttl",
+]

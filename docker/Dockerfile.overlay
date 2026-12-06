@@ -1,0 +1,62 @@
+# ===================================
+# DSA 代码覆盖镜像（跳过 apt-get，规避 Debian 源网络超时）
+# ===================================
+#
+# 用法:
+#   docker build -f docker/Dockerfile.overlay -t dsa-local:dev .
+#
+# 背景:
+#   官方 docker/Dockerfile 需要 apt-get 安装 gcc/curl/gosu/wkhtmltopdf/
+#   fontconfig/fonts-noto-cjk 等系统包。其中 fonts-noto-cjk 单包约 141MB，
+#   在受限网络下反复超时失败（实测 141MB / 5-9 分钟仍拉不完）。
+#
+#   上游 GHCR 镜像 ghcr.io/zhulinsen/daily_stock_analysis:latest 已经包含
+#   全部这些系统依赖（已核实：/usr/bin/wkhtmltopdf、/usr/sbin/gosu、
+#   /usr/bin/gcc，以及 30 个 Noto CJK 字体）。
+#
+#   本 Dockerfile 以上游镜像为基础，只替换 Python 源码，不执行 apt-get，
+#   因此完全不受 Debian 软件源影响。
+#
+# 前端说明:
+#   镜像内 /app/static 已含预构建前端，本文件默认沿用。
+#   若要覆盖前端，先在宿主机构建：
+#     cd apps/dsa-web && npm ci && npm run build   # 输出到仓库根 static/
+#   然后取消文件末尾 static 覆盖段的注释。
+#
+# 何时改用官方 Dockerfile:
+#   - 需要改动系统依赖（新增 apt 包、升级基础发行版）
+#   - 需要从零构建、不复用上游镜像
+
+FROM ghcr.io/zhulinsen/daily_stock_analysis:latest
+
+ARG DSA_WEB_VERSION=0.0.0
+ARG DSA_WEB_REVISION=unknown
+
+USER root
+WORKDIR /app
+
+# Python 依赖：仅当 requirements.txt 变化时重装。
+# 上游镜像已预装同一份依赖，正常情况下本层命中缓存、秒过。
+COPY requirements.txt /app/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -r /app/requirements.txt
+
+# 后端源码
+COPY main.py server.py webui.py /app/
+COPY src/ /app/src/
+COPY api/ /app/api/
+COPY data_provider/ /app/data_provider/
+COPY bot/ /app/bot/
+
+# 新代码目录属主交给运行用户 dsa。
+# 挂载卷（/app/data 等）由 entrypoint 在启动时修复权限。
+RUN chown -R dsa:dsa /app/src /app/api /app/data_provider /app/bot \
+                   /app/main.py /app/server.py /app/webui.py
+
+# 如需覆盖前端产物，先构建 static/ 后取消下面两行注释：
+# COPY static/ /app/static/
+# RUN chown -R dsa:dsa /app/static
+
+USER dsa
+
+# 继承上游 ENTRYPOINT（修挂载卷权限后降权执行）与默认 CMD

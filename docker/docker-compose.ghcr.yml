@@ -48,6 +48,15 @@ x-common: &common
     - WEBUI_HOST=0.0.0.0
     # API_PORT 从 .env 文件读取，无需在此硬编码
 
+    # Web 设置页保存的配置写到挂载卷内，重建容器不丢失。
+    # 默认路径是 /app/.env（容器 overlay 层），重建即丢。
+    - ENV_FILE=/app/data/runtime.env
+
+    # 数据服务地址：由独立 data-service 容器提供，是唯一出网进程。
+    # 设为 inproc 可回滚到进程内模式（不推荐长期使用：多进程会各自限流）。
+    - DATA_SERVICE_MODE=${DATA_SERVICE_MODE:-http}
+    - DATA_SERVICE_URL=http://data-service:${DATA_SERVICE_PORT:-8100}
+
     # 代理设置（如果需要）
     # - http_proxy=http://host.docker.internal:10808
     # - https_proxy=http://host.docker.internal:10808
@@ -66,11 +75,28 @@ x-common: &common
         memory: 512M
 
 services:
+  # 数据服务：唯一出网进程。所有上游请求都经过这里的按渠道限流器与请求合并。
+  # 不映射宿主机端口，仅容器网络可达。
+  data-service:
+    <<: *common
+    container_name: data-service
+    command: ["python", "-m", "uvicorn", "src.data_service.server:app", "--host", "0.0.0.0", "--port", "${DATA_SERVICE_PORT:-8100}"]
+    expose:
+      - "${DATA_SERVICE_PORT:-8100}"
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+
   # 定时任务模式（镜像默认 CMD 为 --schedule，此处显式声明便于阅读）
   analyzer:
     <<: *common
     container_name: stock-analyzer
     command: ["python", "main.py", "--schedule"]
+    depends_on:
+      - data-service
 
   # FastAPI 模式
   server:
@@ -79,3 +105,5 @@ services:
     command: ["python", "main.py", "--serve-only", "--host", "0.0.0.0", "--port", "${API_PORT:-8000}"]
     ports:
       - "${API_PORT:-8000}:${API_PORT:-8000}"
+    depends_on:
+      - data-service

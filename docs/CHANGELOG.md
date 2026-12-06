@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [新功能] 新增数据服务化基建（`src/data_service/`）：统一的 `DataKey`/`DataRequirement`/`DataResult` 契约、独立 SQLite 缓存（`data/data_cache.db`，与主库 `stock_analysis.db` 完全分离，缓存库损坏可直接删除重建）、请求合并（同 key 只发一次，替代原先「排队后重发」的 `RLock` 语义）、按渠道并发为 1 的队列，以及每渠道独立防封延迟（`SINA_RATE_LIMIT_MIN/MAX` 等，默认随机 2-5 秒，渠道之间互不阻塞）。
+- [新功能] 个股行情支持批量获取（`src/data_service/batch_quote.py`）：新浪 `hq.sinajs.cn/list=` 与腾讯 `qt.gtimg.cn/q=` 两个接口本就支持逗号拼接多代码，此前代码只拼单个 symbol。实测 100 只股票一次请求约 0.046 秒（新浪）/ 0.122 秒（腾讯）；整批失败时降级为逐只重试。腾讯字段更全（换手率/量比/PE/市值），作为首选源，新浪补位。
+- [新功能] 新增 `data-service` 独立容器（`src/data_service/server.py`，容器内端口 8100，不映射宿主机端口），作为唯一出网进程，使「同一渠道同时只调用一次」在全系统范围内成立，而不再依赖「只跑一个容器」的部署约定。
+- [新功能] 新增 `/api/v1/data/query`、`/api/v1/data/batch`、`/api/v1/data/describe` 端点，并加入鉴权豁免清单供容器间调用（仅本地/容器网络，不暴露公网）。
+- [改进] `DataFetcherManager` 新增 `get_instance()` 单例，替代此前 22 处各自 new 实例、实例级缓存反复冷启动的现状；显式传入 `fetchers` 时仍返回新对象，不影响既有测试与自定义装配。
+- [改进] 选股全市场快照与选股日线、涨跌停池改为经请求合并与缓存层读取：并发两次选股只触发一次上游拉取，涨跌停池按 `(kind, 交易日)` 缓存 30 分钟。
+- [改进] WebUI 保存的配置改为写入挂载卷 `data/runtime.env`（新增 `ENV_FILE` 注入）。此前配置落在容器 overlay 层的 `/app/.env`，`docker compose down` 或镜像更新后丢失。
+- [文档] 新增 [数据服务化改造](data-service-refactor.md) 说明改造前后调用关系、共享状态边界与回滚路径。
 - [改进] CI 瘦身：PR 仅改文档或 `tests/fixtures/**` 时以 `docs-contract-tests` 替代三分片后端全量测试；`docker-build` 保留运行时输入触发并排除前端测试与 Markdown 改动；前端仅改单元测试文件时 `web-gate` 跳过构建与 Playwright（非 PR 事件触发 `web-gate` 时仍执行完整构建与 Playwright，`docker-build` 与文档契约后端全量在非 PR 事件下保持兜底）。
 
 - [新功能] 新增 DSA 内部因子契约（`FactorDefinition`/`FactorSnapshot`/`CandidatePoolRun`/`CandidateFactorScore`，契约版本 1.0）：将选股 `factor_scores` 映射为带字段版本、来源、数据质量与降级原因的内部结构（#1902 P0）；仅新增 schema 与纯映射函数，不改变现有选股、API、回测与 DecisionSignal 行为。`ScreenResult.created_at` 改为带本地偏移的 ISO 字符串（按部署进程本地时钟换算为 UTC），`pick_to_factor_snapshot` 的显式 `computed_at` 同样归一化；内置引擎来源守卫的作用域已修正，原创的 `factor_mapping.py` 不再被误判为 AlphaSift 派生文件。

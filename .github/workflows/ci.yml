@@ -277,6 +277,9 @@ jobs:
           from bot.dispatcher import CommandDispatcher; print('✅ bot')
           from api.app import app; print('✅ api')
           import futu; print('✅ futu')
+          from src.data_service.service import get_data_service; print('✅ data_service')
+          from src.data_service.server import app as data_service_app; print('✅ data_service_server')
+          from src.data_client import get_data_client; print('✅ data_client')
           print('✅ All Docker imports OK')
           "
 
