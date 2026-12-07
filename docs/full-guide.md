@@ -1503,6 +1503,72 @@ docker compose -f ./docker/docker-compose.ghcr.yml up -d data-service server
 
 详见 [数据服务化改造](data-service-refactor.md)。
 
+### 申万行业分类
+
+DSA 内置的行业口径原本只有东财 BK 板块（扁平，无层级）。启用申万行业数据后，候选快照与个股分析会额外带上 `sw_l1` / `sw_l2` / `sw_l3` / `sw_l3_code` 四列，选股策略可按行业白名单筛选。
+
+```dotenv
+SW_INDUSTRY_ENABLED=true
+SW_INDUSTRY_DIR=data/industry
+DYNAMIC_THEME_ENABLED=true
+DYNAMIC_THEME_REFRESH_HOURS=24
+```
+
+数据为本地快照，离线可用：`data/industry/申万行业分类2021完整版.json`（L1 31 / L2 134 / L3 346）、`申万三级行业成分股.json`（5637 只）、`申万成分拉取登记.json`（三级 ↔ 东财 BK，334 个）。
+
+同步命令：
+
+```bash
+python main.py --sync-industry "<源目录>"
+python main.py --sync-industry                    # 只校验现有快照
+python main.py --sync-industry --refresh-theme    # 同时刷新东财 BK1717 题材股
+```
+
+**行业过滤**（选股策略 YAML）：
+
+```yaml
+hard_filters:
+  industry_whitelist: ["化学制药"]   # 支持一级名/二级名/三级名/三级代码/BK 代码
+  industry_field: sw_l3              # 默认 sw_l3，可切 sw_l1 / sw_l2
+```
+
+**动态题材板块**：东财 `BK1717`「题材股」是滚动热点池，成分股变动频繁，单独存储于 `data/industry/dynamic_themes.json`。申万已分类的股票不会被标成题材股，它只作为兜底分组。
+
+### 板块与个股日线的交易日缓存
+
+板块日线与个股日线按「交易日」归档，不用时钟 TTL：
+
+| 数据 | 判定 | 行为 |
+| --- | --- | --- |
+| 已结算交易日 | `date <= 市场最近已收盘交易日` | 写入 `data/data_cache.db` 后永不过期，命中即返回，不再请求上游 |
+| 当前交易日盘中 | `date == 今日` 且未收盘 | 每次实时请求，**绝不落盘**，避免把半天的 K 线固化成历史 |
+
+「最近已收盘交易日」取自 `src/core/trading_calendar.py` 的 `effective_daily_bar_date`，因此节假日与周末不会被误判为已结算。
+
+```dotenv
+# 已结算交易日永久缓存，当日盘中数据不落盘
+BOARD_DAILY_CACHE_ENABLED=true
+STOCK_DAILY_CACHE_ENABLED=true
+# 板块日线默认回看根数（策略中心的多周期指标依赖它）
+BOARD_DAILY_CACHE_LIMIT=120
+# 后台预热：请求只解析最活跃的少量板块，其余分批补齐，页面不必等全部拉完
+BOARD_HISTORY_WARMER_ENABLED=true
+```
+
+板块行情快照（`sector_quote_em`）仍是 300 秒 TTL 的当日快照：它是「当下这一刻」的行情，不适合当成历史。需要在多周期上做对比时，走板块日线（`board_daily_k`）而不是快照。
+
+板块日线的数据源有三级，按可达性自动降级：
+
+| 级别 | 数据源 | 说明 |
+| --- | --- | --- |
+| 1 | 东财板块 K 线 | 标准口径，部分网络下不可达 |
+| 2 | 同花顺行业指数 | 只覆盖约 90 个较粗的行业，名称匹配命中率低 |
+| 3 | 成分股等权聚合 | 本地算，覆盖全部三级行业；涨跌幅是**相对收益**，跨源可比 |
+
+同一个响应里不会混用两级口径；混用时响应带 `mixed_sources` 与 `source_note`，页面会标注差异。东财连续失败会熔断 300 秒，避免每次都在不可达的通道上等超时。
+
+详见 [选股引擎](screening-engine.md#板块与个股日线的交易日缓存)。
+
 ---
 
 ## 高级功能

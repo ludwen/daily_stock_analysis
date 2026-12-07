@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass
@@ -162,30 +163,67 @@ class DataCache:
         with self._sqlite_lock:
             if self._conn is not None and self._initialized:
                 return self._conn
-            import sqlite3
-
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(
-                str(self._path),
-                timeout=self._busy_timeout_ms / 1000 if self._busy_timeout_ms else 5.0,
-                check_same_thread=False,
-            )
-            conn.row_factory = sqlite3.Row
             try:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_ms)}")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                # Regenerable data: a larger page cache is cheaper than disk IO.
-                conn.execute("PRAGMA cache_size=-8192")
-                conn.executescript(_SCHEMA)
-                conn.commit()
-            except Exception:
-                conn.close()
-                raise
+                conn = self._open_connection()
+            except sqlite3.DatabaseError as exc:
+                # Every row here is regenerable, so a corrupt file must not take
+                # the cache permanently offline: rebuild it instead of serving
+                # "unavailable" until someone deletes the file by hand.
+                logger.warning("data cache corrupt (%s), rebuilding at %s", exc, self._path)
+                self._discard_corrupt_file()
+                conn = self._open_connection()
             self._conn = conn
             self._initialized = True
             logger.info("data cache ready at %s", self._path)
             return self._conn
+
+    def _open_connection(self):
+        conn = sqlite3.connect(
+            str(self._path),
+            timeout=self._busy_timeout_ms / 1000 if self._busy_timeout_ms else 5.0,
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_ms)}")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            # Regenerable data: a larger page cache is cheaper than disk IO.
+            conn.execute("PRAGMA cache_size=-8192")
+            conn.executescript(_SCHEMA)
+            conn.commit()
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    def _discard_corrupt_file(self) -> None:
+        """Delete a corrupt cache file and its WAL sidecars.
+
+        Deliberately narrow: only the dedicated cache DB is touched, never the
+        analysis database. Losing it costs a refetch, not history.
+        """
+        for suffix in ("", "-wal", "-shm"):
+            target = self._path.with_name(self._path.name + suffix)
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as exc:  # pragma: no cover - best effort
+                logger.warning("cannot remove corrupt cache file %s: %s", target, exc)
+
+    def _handle_corruption(self) -> None:
+        """Drop the dead connection and rebuild the cache file."""
+        with self._sqlite_lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except Exception:  # pragma: no cover - already broken
+                    logger.debug("closing corrupt cache connection failed", exc_info=True)
+                self._conn = None
+            self._initialized = False
+            self._discard_corrupt_file()
+        with self._memory_lock:
+            self._memory.clear()
 
     # -- memory layer ------------------------------------------------------
 
@@ -235,12 +273,20 @@ class DataCache:
             logger.warning("data cache unavailable, treating as miss", exc_info=True)
             return None
 
-        with self._sqlite_lock:
-            row = conn.execute(
-                "SELECT payload, source, quality, payload_kind, fetched_at, expires_at "
-                "FROM data_cache WHERE cache_key = ?",
-                (cache_key,),
-            ).fetchone()
+        try:
+            with self._sqlite_lock:
+                row = conn.execute(
+                    "SELECT payload, source, quality, payload_kind, fetched_at, expires_at "
+                    "FROM data_cache WHERE cache_key = ?",
+                    (cache_key,),
+                ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            # Corruption discovered mid-flight (e.g. two writers on one file).
+            # Drop the handle so the next access rebuilds instead of failing
+            # every read for the rest of the process lifetime.
+            logger.warning("data cache read failed (%s), rebuilding", exc)
+            self._handle_corruption()
+            return None
         if row is None:
             return None
 

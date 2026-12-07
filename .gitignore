@@ -16,6 +16,11 @@
 /review.md
 /litellm_config.yaml
 /litellm_config.*.yaml
+# 本地验证运行的日志/截图产物，不入版本控制
+/logs_verify_*.txt
+/apps/dsa-web/verify-*.png
+/apps/dsa-web/shot-*.png
+/apps/dsa-web/.verify-tmp/
 
 # Python
 __pycache__/

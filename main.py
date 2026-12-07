@@ -367,6 +367,24 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        '--sync-industry',
+        nargs='?',
+        const='',
+        default=None,
+        metavar='SOURCE_DIR',
+        help=(
+            '同步申万行业快照到 data/industry（可传源目录；不传则只校验现有快照）。'
+            '配合 --refresh-theme 可同时刷新东财 BK1717 题材股板块。'
+        ),
+    )
+
+    parser.add_argument(
+        '--refresh-theme',
+        action='store_true',
+        help='配合 --sync-industry 使用：刷新东财 BK1717 动态题材板块',
+    )
+
+    parser.add_argument(
         '--json',
         action='store_true',
         help='以 JSON 格式输出诊断结果（配合 --doctor 使用）'
@@ -1853,6 +1871,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(format_doctor_report(report))
         return 0 if report.get("status") != "error" else 1
+
+    if getattr(args, "sync_industry", None) is not None:
+        from src.services.industry.sync import sync_all
+
+        source = args.sync_industry or None
+        try:
+            result = sync_all(source, refresh_theme=bool(getattr(args, "refresh_theme", False)))
+        except Exception as exc:
+            print(f"行业数据同步失败: {exc}", file=sys.stderr)
+            return 1
+        payload = result.to_dict()
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload.get("ok") else 1
 
     # 配置日志（输出到控制台和文件）
     try:

@@ -35,7 +35,10 @@ _NUMERIC_FIELDS = (
     "board_heat_observations",
 )
 _TEXT_FIELDS = ("board_heat_summary", "board_heat_state")
-_HEAT_FIELDS = (*_NUMERIC_FIELDS, *_TEXT_FIELDS)
+# Shenwan classification fields. Kept in their own tuple so every place that
+# round-trips the mapping (load/save/cache/apply) can iterate one source.
+_SW_FIELDS = ("sw_l1", "sw_l2", "sw_l3", "sw_l3_code")
+_HEAT_FIELDS = (*_NUMERIC_FIELDS, *_TEXT_FIELDS, *_SW_FIELDS)
 _FIELD_ALIASES = {
     "industry_rank": ["industry_rank", "行业排名", "板块排名", "排名"],
     "industry_change_pct": ["industry_change_pct", "行业涨跌幅", "板块涨跌幅", "涨跌幅"],
@@ -49,6 +52,10 @@ _FIELD_ALIASES = {
     "board_heat_observations": ["board_heat_observations", "板块热度观测数", "主题热度观测数"],
     "board_heat_summary": ["board_heat_summary", "theme_heat_summary", "板块热度", "主题热度"],
     "board_heat_state": ["board_heat_state", "板块热度状态", "主题热度状态"],
+    "sw_l1": ["sw_l1", "申万一级", "一级行业"],
+    "sw_l2": ["sw_l2", "申万二级", "二级行业"],
+    "sw_l3": ["sw_l3", "申万三级", "三级行业"],
+    "sw_l3_code": ["sw_l3_code", "申万三级代码", "三级行业代码"],
 }
 
 
@@ -60,6 +67,7 @@ def enrich_industry_concepts(
     max_boards: int = 80,
     provider_cache_dir: str | Path | None | object = _CACHE_DIR_UNSET,
     provider_cache_ttl_hours: float | None = None,
+    board_scope: str = "",
 ) -> tuple[pd.DataFrame, list[str]]:
     """Attach industry/concepts columns from stable files and optional providers."""
     result = df.copy()
@@ -77,6 +85,29 @@ def enrich_industry_concepts(
     for field in _TEXT_FIELDS:
         if field not in result.columns:
             result[field] = ""
+    for field in _SW_FIELDS:
+        if field not in result.columns:
+            result[field] = ""
+
+    # Shenwan classification comes from the local snapshot and is independent
+    # of the Eastmoney map files and providers below, so it is applied first.
+    sw_note = _apply_shenwan_columns(result)
+    if sw_note:
+        notes.append(sw_note)
+
+    # The dynamic theme board (BK1717) is stored separately from the Shenwan
+    # tree. It only fills rows that Shenwan could not classify, so a real
+    # industry always wins over "题材股".
+    theme_note = _apply_dynamic_theme_columns(result)
+    if theme_note:
+        notes.append(theme_note)
+
+    # Board roles require per-board scoring, so they are only computed when the
+    # caller names a board. Scoring the whole market would need a full quote
+    # pull on every screening run.
+    role_note = _apply_board_roles(result, board_scope)
+    if role_note:
+        notes.append(role_note)
 
     mapping: dict[str, dict[str, object]] = {}
     for path_like in map_files or []:
@@ -289,6 +320,10 @@ def save_industry_map(mapping: dict[str, dict[str, object]], path_like: str | Pa
             "board_heat_observations": item.get("board_heat_observations", ""),
             "board_heat_summary": item.get("board_heat_summary", ""),
             "board_heat_state": item.get("board_heat_state", ""),
+            "sw_l1": item.get("sw_l1", ""),
+            "sw_l2": item.get("sw_l2", ""),
+            "sw_l3": item.get("sw_l3", ""),
+            "sw_l3_code": item.get("sw_l3_code", ""),
         }
         for code, item in sorted(mapping.items())
     ]
@@ -322,7 +357,121 @@ def _apply_mapping_to_snapshot(
         filled_heat += _apply_numeric_column(output, merged, field)
     for field in _TEXT_FIELDS:
         filled_heat += _apply_text_column(output, merged, field)
+    # Shenwan columns are plain text passthrough (level-3 code included so the
+    # filter can match on code instead of a display name).
+    for field in _SW_FIELDS:
+        _apply_text_column(output, merged, field)
     return output, filled_industry, filled_concepts, filled_heat
+
+
+def _apply_shenwan_columns(result: pd.DataFrame) -> str:
+    """Fill ``sw_l1/sw_l2/sw_l3/sw_l3_code`` from the local Shenwan snapshot.
+
+    Returns a note string for the pipeline, or ``""`` when nothing happened.
+    Failures are swallowed: industry enrichment must never break screening.
+    """
+    try:
+        from src.services.industry.sw_taxonomy import get_taxonomy, is_enabled
+
+        if not is_enabled():
+            return "shenwan industry disabled"
+        taxonomy = get_taxonomy()
+        if not taxonomy.is_loaded:
+            return "shenwan industry snapshot unavailable"
+    except Exception as exc:  # noqa: BLE001 - enrichment is best effort
+        return f"shenwan industry skipped: {exc}"
+
+    codes = result["code"].map(_normalize_code)
+    filled = 0
+    for field in _SW_FIELDS:
+        values: list[str] = []
+        for code in codes.tolist():
+            flags = taxonomy.flags_of(code) if code else {}
+            values.append(str(flags.get(field) or ""))
+        incoming = pd.Series(values, index=result.index)
+        current = result[field].map(_safe_text)
+        mask = current.eq("") & incoming.ne("")
+        if mask.any():
+            result.loc[mask, field] = incoming[mask].to_numpy()
+            if field == "sw_l3":
+                filled = int(mask.sum())
+    total = int((result["sw_l3"].map(_safe_text) != "").sum())
+    return f"shenwan industry applied: l3_rows={total}"
+
+
+def _apply_dynamic_theme_columns(result: pd.DataFrame) -> str:
+    """Fill ``sw_*`` columns from the dynamic theme board (BK1717).
+
+    Only fills rows still empty after Shenwan enrichment: a stock with a real
+    industry must not be relabelled as 题材股. The board is therefore an
+    add-on grouping, not a replacement for industrial classification.
+    """
+    try:
+        from src.services.industry.dynamic_themes import get_dynamic_themes, is_enabled
+
+        if not is_enabled():
+            return ""
+        themes = get_dynamic_themes()
+        if not themes.is_loaded:
+            return ""
+    except Exception as exc:  # noqa: BLE001 - enrichment is best effort
+        return f"dynamic theme skipped: {exc}"
+
+    theme_codes = {item["code"] for item in themes.stocks}
+    codes = result["code"].map(_normalize_code)
+    current_l3 = result["sw_l3"].map(_safe_text)
+    # Only rows without an industry yet, and only those in the theme board.
+    candidate = current_l3.eq("") & codes.isin(theme_codes)
+    if not candidate.any():
+        return ""
+
+    for field, value in (
+        ("sw_l1", themes.name),
+        ("sw_l2", ""),
+        ("sw_l3", themes.name),
+        ("sw_l3_code", themes.bk_code),
+    ):
+        if field not in result.columns:
+            continue
+        if value:
+            result.loc[candidate, field] = value
+    return f"dynamic theme applied: rows={int(candidate.sum())}"
+
+
+def _apply_board_roles(result: pd.DataFrame, board_scope: str = "") -> str:
+    """Attach a ``board_role`` column (leader / strong / capital).
+
+    Only runs when ``board_scope`` names an industry, because role
+    classification needs per-board ranking against that board's peers. Without
+    a scope the column is left absent and the role filter degrades to "no
+    rows" rather than silently matching everything.
+    """
+    scope = (board_scope or "").strip()
+    if not scope:
+        return ""
+    try:
+        from src.services.industry.board_leaders import classify_with_taxonomy
+
+        classified = classify_with_taxonomy(scope, limit=10)
+    except Exception as exc:  # noqa: BLE001 - enrichment is best effort
+        return f"board roles skipped: {exc}"
+    if not classified:
+        return f"board roles unavailable for {scope}"
+
+    role_by_code: dict[str, str] = {}
+    # Leader wins over strong/capital when a stock qualifies for several roles:
+    # it is the most informative label for a candidate.
+    for role in ("capital", "strong", "leader"):
+        for item in classified.get(role) or []:
+            role_by_code[item["code"]] = role
+    if not role_by_code:
+        return ""
+
+    codes = result["code"].map(_normalize_code)
+    values = [role_by_code.get(code, "") for code in codes.tolist()]
+    result["board_role"] = values
+    matched = sum(1 for value in values if value)
+    return f"board roles applied: scope={scope} matched={matched}"
 
 
 def _mapping_dataframe(mapping: dict[str, dict[str, object]]) -> pd.DataFrame:
@@ -545,6 +694,10 @@ def _normalize_cached_mapping(value: object) -> dict[str, dict[str, object]] | N
             text = _safe_text(raw_item.get(field))
             if text:
                 item[field] = text
+        for field in _SW_FIELDS:
+            text = _safe_text(raw_item.get(field))
+            if text:
+                item[field] = text
         mapping[normalized] = item
     return mapping
 
@@ -567,6 +720,10 @@ def _json_safe_item(item: dict[str, object]) -> dict[str, object]:
         if value is not None:
             cleaned[field] = int(value) if field in {"industry_rank", "board_heat_observations"} else value
     for field in _TEXT_FIELDS:
+        text = _safe_text(item.get(field))
+        if text:
+            cleaned[field] = text
+    for field in _SW_FIELDS:
         text = _safe_text(item.get(field))
         if text:
             cleaned[field] = text

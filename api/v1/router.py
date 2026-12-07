@@ -23,6 +23,7 @@ from api.v1.endpoints import (
     decision_signals,
     health,
     history,
+    industry,
     intelligence,
     portfolio,
     stocks,
@@ -104,6 +105,12 @@ router.include_router(
     screening.router,
     prefix="/screening",
     tags=["Screening"]
+)
+
+router.include_router(
+    industry.router,
+    prefix="/industry",
+    tags=["Industry"]
 )
 
 router.include_router(

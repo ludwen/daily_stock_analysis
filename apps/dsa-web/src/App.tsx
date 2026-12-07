@@ -30,6 +30,8 @@ const AlertsPage = lazy(() => import('./pages/AlertsPage'));
 const TokenUsagePage = lazy(() => import('./pages/TokenUsagePage'));
 const StockScreeningPage = lazy(() => import('./pages/StockScreeningPage'));
 const DataCenterPage = lazy(() => import('./pages/DataCenterPage'));
+const IndustryPage = lazy(() => import('./pages/IndustryPage'));
+const StrategyCenterPage = lazy(() => import('./pages/StrategyCenterPage'));
 
 const AppContent: React.FC = () => {
   const location = useLocation();
@@ -93,6 +95,8 @@ const routeChildren = [
   { path: '/portfolio', element: <PortfolioPage /> },
   { path: '/decision-signals', element: <DecisionSignalsPage /> },
   { path: '/screening', element: <StockScreeningPage /> },
+  { path: '/industry', element: <IndustryPage /> },
+  { path: '/strategy', element: <StrategyCenterPage /> },
   { path: '/data', element: <DataCenterPage /> },
   { path: '/backtest', element: <BacktestPage /> },
   { path: '/alerts', element: <AlertsPage /> },

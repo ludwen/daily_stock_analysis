@@ -48,6 +48,18 @@ class HardFilterConfig:
     max_drawdown_20d_pct_max: float | None = None
     atr_20_pct_min: float | None = None
     atr_20_pct_max: float | None = None
+    # Industry whitelist. Tokens may be a level-3 name/code, a level-1 or
+    # level-2 name (expanded to all level-3 children), or an Eastmoney BK
+    # code. Compared against ``industry_field`` on the enriched snapshot.
+    industry_whitelist: list[str] | None = None
+    industry_field: str = "sw_l3"
+    # Board role whitelist: leader / strong / capital. Roles are computed per
+    # board (see src/services/industry/board_leaders.py) and attached as the
+    # ``board_role_field`` column. ``board_scope`` limits which industry's
+    # roles are computed, so screening never has to score the whole market.
+    board_role_whitelist: list[str] | None = None
+    board_role_field: str = "board_role"
+    board_scope: str = ""
 
 
 @dataclass
@@ -144,6 +156,11 @@ class Pick:
     board_heat_observations: int | None = None
     board_heat_state: str = ""
     board_heat_summary: str = ""
+    # Shenwan classification from the local snapshot (see sw_taxonomy).
+    sw_l1: str = ""
+    sw_l2: str = ""
+    sw_l3: str = ""
+    sw_l3_code: str = ""
     change_60d: float | None = None
     signal_score: float | None = None
     ma_bullish: bool | None = None

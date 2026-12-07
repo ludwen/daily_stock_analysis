@@ -167,16 +167,19 @@ def screen(
         else config.industry_provider
     )
     effective_industry_provider = str(effective_industry_provider or "none").strip().lower()
-    if effective_industry_map_files or effective_industry_provider not in {"", "none", "off", "false"}:
-        snapshot_df, industry_notes = enrich_industry_concepts(
-            snapshot_df,
-            map_files=effective_industry_map_files,
-            provider=effective_industry_provider,
-            max_boards=config.industry_provider_max_boards,
-            provider_cache_dir=config.industry_provider_cache_dir,
-            provider_cache_ttl_hours=config.industry_provider_cache_ttl_hours,
-        )
-        degradation.extend(f"Industry/concepts enrichment: {item}" for item in industry_notes)
+    # Shenwan enrichment runs unconditionally: it is local data with no network
+    # cost, and the industry whitelist depends on it. The Eastmoney provider
+    # below stays opt-in because it is a costly remote board walk.
+    snapshot_df, industry_notes = enrich_industry_concepts(
+        snapshot_df,
+        map_files=effective_industry_map_files,
+        provider=effective_industry_provider,
+        max_boards=config.industry_provider_max_boards,
+        provider_cache_dir=config.industry_provider_cache_dir,
+        provider_cache_ttl_hours=config.industry_provider_cache_ttl_hours,
+        board_scope=_resolve_board_scope(screening.hard_filters),
+    )
+    degradation.extend(f"Industry/concepts enrichment: {item}" for item in industry_notes)
     snapshot_count = len(snapshot_df)
     snapshot_source = str(snapshot_df.attrs.get("snapshot_source", ""))
     source_errors = [str(item) for item in snapshot_df.attrs.get("source_errors", [])]
@@ -565,6 +568,24 @@ def screen(
     )
 
 
+def _resolve_board_scope(hard_filters) -> str:
+    """Return the industry whose board roles should be computed.
+
+    Role classification needs per-board peer ranking. Screening runs over the
+    whole market, so scoring every board would require a full quote pull each
+    time. Callers therefore name one board via ``board_scope``; when they name
+    a single industry in ``industry_whitelist`` instead, that is used, since
+    it is almost certainly the board they care about.
+    """
+    scope = str(getattr(hard_filters, "board_scope", "") or "").strip()
+    if scope:
+        return scope
+    whitelist = getattr(hard_filters, "industry_whitelist", None) or []
+    if len(whitelist) == 1:
+        return str(whitelist[0]).strip()
+    return ""
+
+
 def _emit_progress(
     callback: Callable[[int, str], None] | None,
     progress: int,
@@ -616,6 +637,10 @@ def _df_to_picks(df: pd.DataFrame) -> list[Pick]:
             board_heat_observations=_safe_int(row.get("board_heat_observations")),
             board_heat_state=_safe_text(row.get("board_heat_state")),
             board_heat_summary=_safe_text(row.get("board_heat_summary")),
+            sw_l1=_safe_text(row.get("sw_l1")),
+            sw_l2=_safe_text(row.get("sw_l2")),
+            sw_l3=_safe_text(row.get("sw_l3")),
+            sw_l3_code=_safe_text(row.get("sw_l3_code")),
             change_60d=_safe_float(row.get("change_60d")),
             signal_score=_safe_float(row.get("signal_score")),
             ma_bullish=_safe_bool(row.get("ma_bullish")),

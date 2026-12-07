@@ -113,6 +113,37 @@ _DEFAULT_ROUTES: Dict[DataType, Route] = {
         channels=(EASTMONEY,),
         note="per-symbol board membership",
     ),
+    # --- Dual board quote feeds -------------------------------------------
+    # Each route pins exactly one channel: the payload shapes differ and the
+    # router's ``channels`` argument is advisory for sector data (the existing
+    # ``_fetch_sector_rank`` ignores it entirely).
+    DataType.SECTOR_QUOTE_EM: Route(
+        data_type=DataType.SECTOR_QUOTE_EM,
+        channels=(EASTMONEY,),
+        whole_market=True,
+        note="eastmoney bk code, amount, rise/fall counts",
+    ),
+    DataType.SECTOR_QUOTE_PUSH: Route(
+        data_type=DataType.SECTOR_QUOTE_PUSH,
+        channels=(SINA,),
+        whole_market=True,
+        note="sina sector spot: name and change_pct only",
+    ),
+    DataType.INDUSTRY_CONSTITUENTS: Route(
+        data_type=DataType.INDUSTRY_CONSTITUENTS,
+        channels=(MULTI,),
+        note="local shenwan snapshot, no network",
+    ),
+    DataType.BOARD_DAILY_K: Route(
+        data_type=DataType.BOARD_DAILY_K,
+        channels=(EASTMONEY,),
+        note="board kline by trade date; past dates are immutable",
+    ),
+    DataType.STOCK_DAILY_K: Route(
+        data_type=DataType.STOCK_DAILY_K,
+        channels=(TENCENT, SINA, EASTMONEY),
+        note="per-symbol with trade-date cache",
+    ),
 }
 
 

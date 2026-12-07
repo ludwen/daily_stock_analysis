@@ -48,6 +48,24 @@ _DEFAULT_TTL: Dict[DataType, Optional[float]] = {
     DataType.LIMIT_UP_POOL: 1800.0,
     DataType.STOCK_NAME: 86400.0,
     DataType.BELONG_BOARDS: 3600.0,
+    # Board quotes are a snapshot of the current session. Five minutes keeps
+    # page tab switching cheap without showing a stale board list for long;
+    # the page always blocks for a fresh value once this expires (no
+    # stale-while-revalidate), per product decision.
+    # This 300s TTL only covers the current session snapshot. The trade-date
+    # archive that the strategy center compares across days is the same
+    # DataType under subject ``ARCHIVE`` (see
+    # ``default_fetchers.archive_board_snapshot``) and must not be mixed with
+    # this snapshot key.
+    DataType.SECTOR_QUOTE_EM: 300.0,
+    DataType.SECTOR_QUOTE_PUSH: 300.0,
+    DataType.INDUSTRY_CONSTITUENTS: 86400.0,
+    # Historical board K-line: one row per trade date. The caller decides
+    # whether a date is "settled" (immutable) or "today" (must refetch); see
+    # board_history.py.
+    DataType.BOARD_DAILY_K: None,
+    # Same trade-date rule for per-symbol daily bars; see stock_history.py.
+    DataType.STOCK_DAILY_K: None,
 }
 
 _ENV_TTL_BY_TYPE: Dict[DataType, str] = {
@@ -72,6 +90,26 @@ def resolve_ttl(data_type: DataType) -> Optional[float]:
             except (TypeError, ValueError):
                 logger.warning("invalid %s=%r, using default", env_name, raw)
     return _DEFAULT_TTL.get(data_type)
+
+
+DEFAULT_FAILURE_TTL_SECONDS = 120.0
+
+
+def _resolve_failure_ttl() -> float:
+    """How long to remember a failed fetch before retrying the upstream.
+
+    Short by design: long enough that a page refresh does not pay the full
+    timeout again, short enough that a recovered upstream is picked up quickly.
+    Set ``DATA_CACHE_FAILURE_TTL_SEC=0`` to disable negative caching.
+    """
+    raw = os.getenv("DATA_CACHE_FAILURE_TTL_SEC")
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_FAILURE_TTL_SECONDS
+    try:
+        return max(0.0, float(str(raw).strip()))
+    except (TypeError, ValueError):
+        logger.warning("invalid DATA_CACHE_FAILURE_TTL_SEC=%r, using default", raw)
+        return DEFAULT_FAILURE_TTL_SECONDS
 
 
 @dataclass
@@ -154,6 +192,18 @@ class DataService:
         if not force_refresh:
             cached = self._cache.get(key, ttl_seconds=ttl)
             if cached is not None:
+                # A negative entry records a recent failure; surface it as a
+                # failure instead of a hit so callers fall back exactly as they
+                # would have on the original attempt.
+                if isinstance(cached.payload, dict) and cached.payload.get("__failure__"):
+                    self._stats.cache_hits += 1
+                    return DataResult(
+                        key=key,
+                        payload=None,
+                        error=str(cached.payload.get("error") or "recent fetch failed"),
+                        quality=str(cached.payload.get("quality") or "failed"),
+                        fetched_at=_to_datetime(cached.fetched_at),
+                    )
                 self._stats.cache_hits += 1
                 return DataResult(
                     key=key,
@@ -187,13 +237,16 @@ class DataService:
         except CoalesceTimeout as exc:
             self._stats.failures += 1
             self._record_error(key, str(exc))
+            self._write_failure(key, str(exc), "timeout")
             return DataResult(key=key, payload=None, error=str(exc), quality="timeout")
         except Exception as exc:
             self._stats.failures += 1
             self._record_error(key, str(exc))
+            self._write_failure(key, str(exc), "failed")
             return DataResult(key=key, payload=None, error=str(exc), quality="failed")
 
         if payload is None:
+            self._write_failure(key, "empty payload", "empty")
             return DataResult(key=key, payload=None, error="empty payload", quality="empty")
 
         self._cache.set(key, payload, source=source, ttl_seconds=ttl)
@@ -202,6 +255,28 @@ class DataService:
             payload=payload,
             source=source,
             fetched_at=_to_datetime(time.time()),
+        )
+
+    def _write_failure(self, key: DataKey, error: str, quality: str) -> None:
+        """Cache a failure briefly so a dead upstream is not retried on every read.
+
+        Without this, a board quote request that takes ~50s to fail would take
+        another ~50s on the very next page load, because failures were never
+        cached and the caller had no way to know the upstream was down.
+
+        The negative entry is short-lived (``DATA_CACHE_FAILURE_TTL_SEC``,
+        default 120s) so recovery is quick, and it is marked with
+        ``quality="failed"`` so callers can tell it apart from real data.
+        """
+        failure_ttl = _resolve_failure_ttl()
+        if failure_ttl <= 0:
+            return
+        self._cache.set(
+            key,
+            {"__failure__": True, "error": error, "quality": quality},
+            source="",
+            quality=quality,
+            ttl_seconds=failure_ttl,
         )
 
     def _run_fetch(
@@ -358,6 +433,24 @@ def _to_datetime(epoch: Optional[float]):
     return datetime.fromtimestamp(float(epoch), tz=timezone.utc)
 
 
+def get_cache_diagnostics() -> Dict[str, Any]:
+    """Overview of every cache layer for ``/data/describe`` and diagnostics.
+
+    Imports stay inside the function: ``board_history`` and ``stock_history``
+    depend on the cache and the trading calendar, so importing them at module
+    scope would make :mod:`src.data_service.service` heavier and risk an import
+    cycle through the fetcher registration path.
+    """
+    from src.data_service.board_history import get_board_daily_cache_stats
+    from src.data_service.stock_history import get_stock_daily_cache_stats
+
+    return {
+        "cache": DataCache.get_instance().stats(),
+        "board_daily": get_board_daily_cache_stats(),
+        "stock_daily": get_stock_daily_cache_stats(),
+    }
+
+
 _default_service: Optional[DataService] = None
 
 
@@ -391,6 +484,7 @@ __all__ = [
     "DataService",
     "DataServiceStats",
     "MARKET_SUBJECT",
+    "get_cache_diagnostics",
     "get_data_service",
     "reset_data_service",
     "resolve_ttl",

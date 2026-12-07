@@ -42,7 +42,13 @@ SINA_LIST_ENDPOINT = "http://hq.sinajs.cn/list"
 TENCENT_QUOTE_ENDPOINT = "https://qt.gtimg.cn/q"
 
 DEFAULT_BATCH_SOURCES = ("tencent", "sina")
-DEFAULT_MAX_PER_REQUEST = 50
+# Both feeds accept a few hundred symbols per call, so the old 50 was leaving
+# most of the batching capability unused: a 1000-symbol aggregate fanned out
+# into 20 rate-limited requests (~40-100s) instead of 3 (~1s). Measured on the
+# deployed containers: 400 symbols answer in ~0.3s on either channel, while 800
+# starts failing outright (URL length), so 400 is the safe ceiling.
+DEFAULT_MAX_PER_REQUEST = 400
+MAX_PER_REQUEST_CEILING = 400
 HTTP_TIMEOUT_SECONDS = 10.0
 
 # Sina expects a finance referer, Tencent a qq one; both serve GBK payloads.
@@ -98,10 +104,20 @@ class BatchQuoteConfig:
 
         raw_max = os.getenv("BATCH_QUOTE_MAX_PER_REQUEST")
         try:
-            max_per_request = max(1, int(str(raw_max).strip())) if raw_max else DEFAULT_MAX_PER_REQUEST
+            parsed_max = max(1, int(str(raw_max).strip())) if raw_max else DEFAULT_MAX_PER_REQUEST
         except (TypeError, ValueError):
             logger.warning("invalid BATCH_QUOTE_MAX_PER_REQUEST=%r, using %d", raw_max, DEFAULT_MAX_PER_REQUEST)
-            max_per_request = DEFAULT_MAX_PER_REQUEST
+            parsed_max = DEFAULT_MAX_PER_REQUEST
+        # Clamp: above this the feed rejects the URL outright, which would fail
+        # the whole fragment instead of just being slower.
+        if parsed_max > MAX_PER_REQUEST_CEILING:
+            logger.warning(
+                "BATCH_QUOTE_MAX_PER_REQUEST=%d exceeds %d, clamping",
+                parsed_max,
+                MAX_PER_REQUEST_CEILING,
+            )
+            parsed_max = MAX_PER_REQUEST_CEILING
+        max_per_request = parsed_max
 
         raw_fallback = os.getenv("BATCH_QUOTE_FALLBACK_TO_SINGLE", "true")
         fallback = str(raw_fallback).strip().lower() not in ("false", "0", "no", "off")
@@ -302,6 +318,61 @@ def _chunked(items: Sequence[str], size: int) -> List[List[str]]:
     return [list(items[i : i + size]) for i in range(0, len(items), size)]
 
 
+# --- channel health --------------------------------------------------------
+# A batch pulls many fragments; a channel that is blocked (connect timeout or
+# HTTP 403) fails every one of them, and each failure costs the full socket
+# timeout plus a rate-limiter slot. Remembering the outage briefly turns N slow
+# failures into one, which is what keeps a 1000-symbol aggregate inside its
+# deadline instead of taking minutes.
+CHANNEL_FAILURE_THRESHOLD = 1
+CHANNEL_COOLDOWN_SECONDS = 180.0
+
+_channel_health_lock = threading.Lock()
+_channel_health: Dict[str, Dict[str, float]] = {}
+
+
+def _record_channel_failure(channel: str) -> None:
+    import time as _time
+
+    now = _time.monotonic()
+    with _channel_health_lock:
+        state = _channel_health.setdefault(channel, {"failures": 0.0, "disabled_until": 0.0})
+        state["failures"] = float(state.get("failures", 0.0)) + 1.0
+        if state["failures"] >= CHANNEL_FAILURE_THRESHOLD:
+            state["disabled_until"] = now + CHANNEL_COOLDOWN_SECONDS
+            logger.warning("[batch_quote] channel=%s disabled for %.0fs", channel, CHANNEL_COOLDOWN_SECONDS)
+
+
+def _record_channel_success(channel: str) -> None:
+    with _channel_health_lock:
+        state = _channel_health.get(channel)
+        if state is None:
+            return
+        state["failures"] = 0.0
+        state["disabled_until"] = 0.0
+
+
+def channel_unavailable(channel: str) -> bool:
+    """Whether ``channel`` is inside a failure cooldown window."""
+    import time as _time
+
+    with _channel_health_lock:
+        state = _channel_health.get(channel)
+        if not state:
+            return False
+        if float(state.get("disabled_until", 0.0)) <= _time.monotonic():
+            state["failures"] = 0.0
+            state["disabled_until"] = 0.0
+            return False
+        return True
+
+
+def reset_channel_health() -> None:
+    """Clear the cooldown state; used by tests and after a config reload."""
+    with _channel_health_lock:
+        _channel_health.clear()
+
+
 class BatchQuoteFetcher:
     """Fetches many symbols per channel with rate limiting and fallback."""
 
@@ -336,6 +407,8 @@ class BatchQuoteFetcher:
         """One HTTP request for one channel fragment, behind queue + limiter."""
         if not symbols:
             return {}
+        if channel_unavailable(channel):
+            raise BatchQuoteError(f"{channel} skipped after repeated failures")
         url = f"{_ENDPOINTS[channel]}={','.join(symbols)}"
         headers = self._headers_for(channel)
 
@@ -345,16 +418,23 @@ class BatchQuoteFetcher:
             import time as _time
 
             started = _time.monotonic()
-            response = self._http_get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
+            try:
+                response = self._http_get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
+            except Exception:
+                _record_channel_failure(channel)
+                raise
             elapsed = _time.monotonic() - started
             response.encoding = "gbk"
             text = response.text or ""
 
         status = getattr(response, "status_code", 200)
         if status != 200:
+            _record_channel_failure(channel)
             raise BatchQuoteError(f"{channel} returned HTTP {status}")
 
         parsed = _PARSERS[channel](text)
+        if parsed:
+            _record_channel_success(channel)
         logger.info(
             "[batch_quote] channel=%s requested=%d parsed=%d elapsed=%.3fs",
             channel,
@@ -364,6 +444,7 @@ class BatchQuoteFetcher:
         )
         if not parsed and text.strip():
             # Whole batch unusable -> let the caller decide about fallback.
+            _record_channel_failure(channel)
             raise BatchQuoteError(f"{channel} returned no parseable rows")
         return parsed
 

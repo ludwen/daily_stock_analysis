@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, BarChart3, Bell, BriefcaseBusiness, Database, Gauge, Home, LogOut, MessageSquareQuote, Search, Settings2 } from 'lucide-react';
+import { Activity, BarChart3, Bell, BriefcaseBusiness, Database, Gauge, Home, Layers, LogOut, MessageSquareQuote, Search, Settings2, Target } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAgentChatStore } from '../../stores/agentChatStore';
@@ -57,6 +57,8 @@ const NAV_GROUPS: NavGroup[] = [
     labelKey: 'layout.navGroup.system',
     items: [
       { key: 'data', labelKey: 'layout.nav.dataCenter', to: '/data', icon: Database },
+      { key: 'industry', labelKey: 'layout.nav.industry', to: '/industry', icon: Layers },
+      { key: 'strategy', labelKey: 'layout.nav.strategy', to: '/strategy', icon: Target },
       { key: 'usage', labelKey: 'layout.nav.usage', to: '/usage', icon: Gauge },
       { key: 'settings', labelKey: 'layout.nav.settings', to: '/settings', icon: Settings2 },
     ],

@@ -43,6 +43,22 @@ class DataType(str, Enum):
     LIMIT_UP_POOL = "limit_up_pool"
     STOCK_NAME = "stock_name"
     BELONG_BOARDS = "belong_boards"
+    # Board quotes in two distinct payload shapes. Kept separate on purpose:
+    # the Eastmoney feed carries BK code / amount / rise-fall counts while the
+    # push feed (Sina sector spot) only has a name and change percent. Merging
+    # them into one DataType would fork the cached payload schema.
+    SECTOR_QUOTE_EM = "sector_quote_em"
+    SECTOR_QUOTE_PUSH = "sector_quote_push"
+    # Level-3 industry constituents from the local Shenwan snapshot.
+    INDUSTRY_CONSTITUENTS = "industry_constituents"
+    # Historical daily K-line for one board. Payload is a list of daily bars.
+    # Settled (past) trade dates are cached indefinitely; the current session
+    # must always be refetched so an intraday bar is never persisted.
+    BOARD_DAILY_K = "board_daily_k"
+    # Per-symbol daily K-line archived by trade date. Same rule as the board
+    # series: settled dates are cached forever, the current session's partial
+    # bar is returned but never persisted.
+    STOCK_DAILY_K = "stock_daily_k"
 
     @classmethod
     def coerce(cls, value: Any) -> "DataType":

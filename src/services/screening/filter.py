@@ -100,6 +100,11 @@ def apply_hard_filters(df: pd.DataFrame, filters: HardFilterConfig) -> pd.DataFr
     mask = _filter_min(result, mask, ["atr_20_pct"], filters.atr_20_pct_min)
     mask = _filter_max(result, mask, ["atr_20_pct"], filters.atr_20_pct_max)
 
+    # Industry whitelist runs last because it needs the enriched sw_* columns,
+    # which are attached after the numeric filters in the pipeline.
+    mask = _filter_industry(result, mask, filters.industry_field, filters.industry_whitelist)
+    mask = _filter_board_role(result, mask, filters.board_role_field, filters.board_role_whitelist)
+
     return result.loc[mask].copy()
 
 
@@ -490,6 +495,96 @@ def _filter_in(
     allowed_set = {str(item) for item in allowed}
     return mask & df[col_name].astype(str).isin(allowed_set)
 
+
+
+def _filter_industry(
+    df: pd.DataFrame,
+    mask: pd.Series,
+    field: str,
+    whitelist: list[str] | None,
+) -> pd.Series:
+    """Apply the Shenwan industry whitelist.
+
+    Unlike :func:`_filter_in`, a missing column here is **not** an error: the
+    sw_* columns are enrichment output, and a snapshot taken before enrichment
+    genuinely has no industry information. In that case the whitelist cannot
+    be satisfied, so the result is an empty set rather than a crash.
+
+    Whitelist tokens are expanded against the taxonomy first, so a level-1 or
+    level-2 name matches all of its level-3 children.
+    """
+    if not whitelist:
+        return mask
+    if not mask.any():
+        return mask
+
+    col_name = (field or "sw_l3").strip() or "sw_l3"
+    if col_name not in df.columns:
+        logger.warning(
+            "industry whitelist requested but column %r is absent; returning no rows",
+            col_name,
+        )
+        return pd.Series(False, index=mask.index)
+
+    tokens = [str(item).strip() for item in whitelist if str(item).strip()]
+    if not tokens:
+        return mask
+
+    expanded = _expand_industry_tokens(tokens, col_name)
+    allowed = {str(item) for item in expanded}
+    return mask & df[col_name].astype(str).isin(allowed)
+
+
+def _expand_industry_tokens(tokens: list[str], field: str) -> list[str]:
+    """Expand level-1/level-2 names into level-3 names for ``field``.
+
+    Falls back to the raw tokens when the taxonomy is unavailable, so the
+    filter still works on exact level-3 names.
+    """
+    if field != "sw_l3":
+        # Other levels are compared verbatim; expanding them would be wrong.
+        return tokens
+    try:
+        from src.services.industry.sw_taxonomy import get_taxonomy
+
+        taxonomy = get_taxonomy()
+        if taxonomy.is_loaded:
+            return taxonomy.expand_whitelist(tokens)
+    except Exception as exc:  # noqa: BLE001 - filter must not fail on enrichment
+        logger.debug("industry whitelist expansion skipped: %s", exc)
+    return tokens
+
+
+def _filter_board_role(
+    df: pd.DataFrame,
+    mask: pd.Series,
+    field: str,
+    whitelist: list[str] | None,
+) -> pd.Series:
+    """Apply the board-role whitelist (leader / strong / capital).
+
+    Same contract as :func:`_filter_industry`: a missing column yields no rows
+    rather than raising, because the role column is enrichment output and a
+    snapshot taken without running role classification genuinely has no role
+    information.
+    """
+    if not whitelist:
+        return mask
+    if not mask.any():
+        return mask
+
+    col_name = (field or "board_role").strip() or "board_role"
+    if col_name not in df.columns:
+        logger.warning(
+            "board role whitelist requested but column %r is absent; returning no rows",
+            col_name,
+        )
+        return pd.Series(False, index=mask.index)
+
+    allowed = {str(item).strip().lower() for item in whitelist if str(item).strip()}
+    if not allowed:
+        return mask
+    return mask & df[col_name].astype(str).str.strip().str.lower().isin(allowed)
 
 
 def _rejection_samples(
