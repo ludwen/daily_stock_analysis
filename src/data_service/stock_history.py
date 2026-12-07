@@ -255,16 +255,15 @@ def _adjustment_of(source: str, frame: Any = None) -> str:
 def _cached_entry(code: str, days: int, through: date) -> Optional[List[Dict[str, Any]]]:
     """Return cached settled bars when they already cover ``through``.
 
-    The key already includes ``through``, so a new trade date naturally misses
-    and the series is rebuilt daily. That leaves one narrow window: an
-    ex-dividend that takes effect on a trade date whose session has not closed
-    yet keeps the *previous* settle date as the key, so cached bars would still
-    carry the pre-adjustment basis for that day.
+    The key includes ``through``, so a new trade date naturally misses and the
+    series is rebuilt daily. One gap remains: an ex-dividend that takes effect on
+    a trade date whose session has not closed yet keeps the *previous* settle date
+    as the key, so cached bars would still carry the pre-adjustment basis. That is
+    what :func:`_may_have_rebased` catches.
 
-    Only absolute prices are affected by this (ratios such as ``chg_5d`` or
-    ``price/MA20`` are scale-invariant and stay correct), so the check is
-    deliberately cheap: it compares the cached last close against the live one
-    only when the entry is that new, and fails open on any error.
+    Only absolute prices are affected (ratios such as ``chg_5d`` or
+    ``price/MA20`` are scale invariant), so the check is deliberately cheap and
+    only runs for forward-adjusted entries.
     """
     entry = DataCache.get_instance().get(_cache_key(code, days, through))
     payload = getattr(entry, "payload", None)
@@ -277,7 +276,7 @@ def _cached_entry(code: str, days: int, through: date) -> Optional[List[Dict[str
         return None
 
     adjustment = str(payload.get("adjustment") or ADJUSTMENT_UNKNOWN)
-    if adjustment == ADJUSTMENT_QFQ and _may_have_rebased(code, payload, bars):
+    if _may_have_rebased(code, payload, bars):
         _bump("rebasings")
         logger.info("stock daily cache rebased for %s, refetching", code)
         return None
@@ -291,22 +290,34 @@ def _cached_entry(code: str, days: int, through: date) -> Optional[List[Dict[str
     return bars
 
 
-def _may_have_rebased(code: str, payload: Dict[str, Any], bars: List[Dict[str, Any]]) -> bool:
-    """Whether a forward-adjusted entry might predate an ex-dividend event.
+def _may_have_rebased(
+    code: str,
+    payload: Dict[str, Any],
+    bars: List[Dict[str, Any]],
+) -> bool:
+    """Whether a cached forward-adjusted entry predates an ex-dividend rebase.
 
-    Guarded twice so the common path costs nothing:
-    - the entry must be freshly built (same settle date, built recently), since
-      older entries are rebuilt by the key rolling forward anyway;
-    - only then is one lightweight quote fetched to compare the last close.
+    Two cheap guards keep the common path free of network calls:
 
-    Fails open: a quote hiccup keeps the entry rather than forcing a refetch.
+    1. only forward-adjusted entries can be rebased, so anything else returns
+       immediately;
+    2. only entries built inside ``REBASE_CHECK_WINDOW_SEC`` are inspected,
+       because older ones are already replaced by the cache key rolling forward
+       to the next settle date.
+
+    When both hold, one 3-day quote is fetched and the cached last close is
+    compared with the live one. A rebase rescales every bar *before* the event,
+    so the cached last close no longer matches the live price by roughly the
+    adjustment factor.
+
+    Fails open: a quote hiccup keeps the entry rather than forcing a full
+    history refetch.
     """
-    # Unadjusted prices are immutable, so there is nothing to detect here.
     if str(payload.get("adjustment") or "") != ADJUSTMENT_QFQ:
         return False
-    built_at = payload.get("built_at")
+
     try:
-        age = time.time() - float(built_at)
+        age = time.time() - float(payload.get("built_at"))
     except (TypeError, ValueError):
         return False
     if age < 0 or age > REBASE_CHECK_WINDOW_SEC:
@@ -315,6 +326,7 @@ def _may_have_rebased(code: str, payload: Dict[str, Any], bars: List[Dict[str, A
     cached_last = _to_float(bars[-1].get("close")) if bars else None
     if not cached_last:
         return False
+
     try:
         from src.services.screening.daily import _fetch_daily_tencent
 
@@ -325,45 +337,8 @@ def _may_have_rebased(code: str, payload: Dict[str, Any], bars: List[Dict[str, A
         return False
     if not live_last:
         return False
-    # A rebase rescales bars before the event, so the last cached close no longer
-    # matches the live price by roughly the adjustment factor.
+
     return abs(cached_last - live_last) > max(abs(live_last) * REBASE_TOLERANCE, 1e-6)
-
-
-def _cached_entry(code: str, days: int, through: date) -> Optional[List[Dict[str, Any]]]:
-    """Return cached settled bars when they already cover ``through``.
-
-    A forward-adjusted entry also has to survive an ex-dividend: the stored
-    fingerprint is compared against the bars it holds, and a rebase invalidates
-    the entry instead of serving stale rescaled prices.
-    """
-    entry = DataCache.get_instance().get(_cache_key(code, days, through))
-    payload = getattr(entry, "payload", None)
-    if not isinstance(payload, dict):
-        return None
-    bars = payload.get("bars")
-    if not isinstance(bars, list) or not bars:
-        return None
-    if _normalize_date(payload.get("through")) < through.isoformat():
-        return None
-
-    adjustment = str(payload.get("adjustment") or ADJUSTMENT_UNKNOWN)
-    stored = str(payload.get("fingerprint") or "")
-    # Only forward-adjusted series can be rebased; unadjusted ones never change.
-    if adjustment == ADJUSTMENT_QFQ and stored:
-        current = _adjustment_fingerprint(bars)
-        if current and current != stored:
-            _bump("rebasings")
-            logger.info("stock daily cache rebased for %s, refetching", code)
-            return None
-
-    _LAST_HIT.update(
-        {
-            "source": str(payload.get("source") or ""),
-            "adjustment": adjustment,
-        }
-    )
-    return bars
 
 
 def fetch_stock_daily(

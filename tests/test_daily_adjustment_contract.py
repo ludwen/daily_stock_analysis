@@ -211,6 +211,64 @@ class TestExDividendRebase:
         monkeypatch.setattr("src.services.screening.daily._fetch_daily_tencent", boom)
         assert stock_history._may_have_rebased("600519", self._entry(bars), bars) is False
 
+    def test_cached_entry_actually_invalidates(self, monkeypatch):
+        """End to end: ``_cached_entry`` must return None on a detected rebase.
+
+        This is the assertion that matters. An earlier revision had two
+        ``_cached_entry`` definitions, and the later one silently shadowed the
+        version containing the rebase check, so every unit test above passed
+        while the production path never invalidated anything.
+        """
+        from datetime import date
+
+        bars = _rows()
+        payload = self._entry(bars)
+        through = date.fromisoformat(bars[-1]["date"])
+
+        monkeypatch.setattr(
+            stock_history.DataCache,
+            "get_instance",
+            classmethod(lambda cls, *a, **k: _StubCache(payload)),
+        )
+        monkeypatch.setattr(
+            "src.services.screening.daily._fetch_daily_tencent",
+            lambda code, lookback_days=3: _LiveFrame(bars[-1]["close"] * 1.05),
+        )
+        assert stock_history._cached_entry("600519", 20, through) is None
+
+    def test_cached_entry_returns_bars_when_basis_matches(self, monkeypatch):
+        from datetime import date
+
+        bars = _rows()
+        payload = self._entry(bars)
+        through = date.fromisoformat(bars[-1]["date"])
+
+        monkeypatch.setattr(
+            stock_history.DataCache,
+            "get_instance",
+            classmethod(lambda cls, *a, **k: _StubCache(payload)),
+        )
+        monkeypatch.setattr(
+            "src.services.screening.daily._fetch_daily_tencent",
+            lambda code, lookback_days=3: _LiveFrame(bars[-1]["close"]),
+        )
+        assert stock_history._cached_entry("600519", 20, through) == bars
+
+
+class _StubCache:
+    """Cache stand-in returning one fixed entry."""
+
+    def __init__(self, payload):
+        self._payload = payload
+
+    def get(self, key, **kwargs):
+        class _Entry:
+            pass
+
+        entry = _Entry()
+        entry.payload = self._payload
+        return entry
+
 
 class TestBoardAdjustment:
     def test_eastmoney_board_bars_are_forward_adjusted(self):
