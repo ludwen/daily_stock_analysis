@@ -84,6 +84,14 @@ SOURCE_CONSTITUENT_AGGREGATE = "constituent_aggregate"
 SOURCE_NOTES: Dict[str, str] = {
     SOURCE_CONSTITUENT_AGGREGATE: "板块历史由成分股等权聚合，与东财板块指数存在偏差",
 }
+# Adjustment basis per source. Eastmoney is queried with ``fqt=1`` (forward
+# adjusted); THS industry indices are price indices without adjustment, and the
+# aggregate is folded from member bars carrying whatever basis those bars had.
+SOURCE_ADJUSTMENT: Dict[str, str] = {
+    SOURCE_EASTMONEY: "qfq",
+    SOURCE_THS: "none",
+    SOURCE_CONSTITUENT_AGGREGATE: "qfq",
+}
 # Eastmoney circuit breaker: after this many consecutive board failures the
 # batch switches to THS and skips Eastmoney entirely for the cooldown window,
 # instead of paying 8+12s per board over a 500-board list.
@@ -714,6 +722,7 @@ def _build_result(
         "source": source,
         "source_chain": list(source_chain),
         "source_note": SOURCE_NOTES.get(source, ""),
+        "adjustment": SOURCE_ADJUSTMENT.get(source, "unknown"),
         "bars": bars,
         "count": len(bars),
         "summary": summarize_bars(bars),

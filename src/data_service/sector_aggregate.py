@@ -101,7 +101,7 @@ def _aggregate_one(stocks: List[Dict[str, str]], quotes: Dict[str, Dict[str, Any
 def aggregate_board_quotes(
     boards: List[Dict[str, Any]],
     *,
-    max_boards: int = DEFAULT_MAX_BOARDS,
+    max_boards: Optional[int] = None,
     max_symbols: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Aggregate quotes for ``boards``.
@@ -111,16 +111,15 @@ def aggregate_board_quotes(
     ``change_pct`` descending. Returns an empty list when quotes cannot be
     fetched at all, so the caller can distinguish "no data" from "all flat".
 
-    ``max_symbols`` caps the union of constituents sent upstream. This matters
-    a lot: the batch endpoint accepts ~50 symbols per request and every request
-    waits out the per-channel rate limiter (2-5s by default). Aggregating even a
-    handful of large boards pulls thousands of symbols, which fans out into a
-    hundred-plus requests and takes minutes. Callers that only need a coarse
-    board-level view must keep this small.
+    ``max_boards`` / ``max_symbols`` default to unlimited: the whole board set
+    should be computable from constituent quotes alone. They exist only so a
+    caller can bound a latency-critical path; the expensive part is not the
+    arithmetic but the per-channel rate limiter, which is why callers are
+    expected to cache the result rather than re-derive it per request.
     """
     if not boards:
         return []
-    trimmed = boards[: max(int(max_boards), 1)]
+    trimmed = list(boards) if max_boards is None else boards[: max(int(max_boards), 1)]
     limit = max_symbols if max_symbols is None else max(int(max_symbols), 1)
 
     # One batch call for the union of every board's constituents. When that

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -52,22 +54,16 @@ STOCK_HISTORY_DAYS = 60
 # history on the request path. The rest keep today's snapshot and report
 # ``metrics_available=false`` per row instead of holding the page for hundreds
 # of upstream calls. The background warmer fills the remaining boards.
-# Fallback aggregation bounds. The batch feed takes up to 400 symbols per call
-# (measured: 400 in ~0.3s, 800 rejected), but each fragment still waits out the
-# per-channel rate limiter, so the union decides the wall clock. 1000 symbols is
-# 3 fragments, i.e. roughly 10-20s including limiter jitter.
-AGGREGATED_MAX_BOARDS = 60
-AGGREGATED_MAX_SYMBOLS = 2000
-# Hard ceiling for the aggregated fallback. Measured end to end: 24 boards /
-# 1000 symbols in ~17s, 60 boards / 2000 symbols in ~28s, so this must sit above
-# the larger configuration or the fallback would be cut off before producing
-# anything at all. This only runs when Eastmoney is unreachable.
-AGGREGATED_DEADLINE_SEC = 35.0
-# How long an aggregated snapshot is reused. Aggregation costs ~28s, so without
-# this the Eastmoney-down fallback would pay that on every page load. Kept
-# shorter than the Eastmoney snapshot TTL because it is already stale-dated by
-# the time it is built.
-AGGREGATED_CACHE_SEC = 180.0
+# Hard ceiling for the aggregated fallback. A full-market aggregation is ~15
+# rate-limited fragments (~85s measured), so this only bounds the *background*
+# computation; the request path serves a cached snapshot instead.
+AGGREGATED_DEADLINE_SEC = 120.0
+# How long an aggregated snapshot is reused. Aggregation is a full-market scan,
+# so without this the Eastmoney-down fallback would pay ~85s on every page load.
+AGGREGATED_CACHE_SEC = 600.0
+# Stale window: a snapshot this old is still served while a refresh is pending,
+# so a slow rebuild never turns into an empty page.
+AGGREGATED_STALE_SEC = 7200.0
 # A strategy run resolves member quotes for hundreds of symbols. Reusing the
 # result within a session keeps tab switching instant; the key is scoped by
 # trade date so a new session always recomputes.
@@ -692,8 +688,15 @@ def _raw_board_quotes(board_type: str, *, force_refresh: bool = False) -> Dict[s
     # runs behind the same hard deadline as everything else on this path. A
     # timeout degrades to "board quotes unavailable" rather than holding the
     # request open for minutes.
-    cached_aggregate = _read_aggregate_cache(board_type)
+    # Eastmoney unreachable: derive the whole board set from constituent quotes.
+    # This is a full-market scan (~5.6k symbols, ~15 rate-limited fragments), so
+    # the result is cached and served stale-while-revalidate instead of being
+    # recomputed on every page load. The first request after a cold start pays
+    # the cost once; later requests are instant and a background thread refreshes.
+    cached_aggregate = _read_aggregate_cache(board_type, allow_stale=True)
     if cached_aggregate:
+        if _aggregate_cache_is_stale(board_type):
+            _refresh_aggregate_in_background(board_type)
         return cached_aggregate
     aggregated_ok, aggregated = _call_with_deadline(
         lambda: _aggregate_shenwan_boards(board_type),
@@ -1026,12 +1029,13 @@ def _aggregate_cache_key(board_type: str):
     return DataKey.build(DataType.SECTOR_QUOTE_EM, "AGGREGATED", {"board_type": board_type})
 
 
-def _read_aggregate_cache(board_type: str) -> Optional[Dict[str, Any]]:
-    """Return a recent aggregated snapshot, if one is still fresh.
+def _read_aggregate_cache(board_type: str, *, allow_stale: bool = False) -> Optional[Dict[str, Any]]:
+    """Return a cached aggregated snapshot.
 
-    Aggregating 60 boards takes ~28s because every batch fragment waits out the
-    per-channel rate limiter. Recomputing that on every page load would make the
-    fallback unusable, so the result is reused for a short window.
+    ``allow_stale`` lets the caller reuse a snapshot past its TTL so an
+    Eastmoney outage never leaves the page empty while a refresh is computed:
+    a full-market aggregation costs ~15 rate-limited fragments, which is far too
+    slow to sit on the request path.
     """
     from src.data_service.cache import DataCache
 
@@ -1040,8 +1044,60 @@ def _read_aggregate_cache(board_type: str) -> Optional[Dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001 - a cache miss must never fail a page
         logger.debug("aggregate cache read skipped: %s", exc)
         return None
+    if entry is None and allow_stale:
+        try:
+            entry = DataCache.get_instance().get(
+                _aggregate_cache_key(board_type),
+                ttl_seconds=AGGREGATED_STALE_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - best effort
+            logger.debug("aggregate stale read skipped: %s", exc)
+            return None
     payload = getattr(entry, "payload", None)
     return payload if isinstance(payload, dict) else None
+
+
+def _aggregate_cache_is_stale(board_type: str) -> bool:
+    """Whether the cached aggregate is past its refresh interval."""
+    from src.data_service.cache import DataCache
+
+    try:
+        entry = DataCache.get_instance().get(_aggregate_cache_key(board_type))
+    except Exception:  # noqa: BLE001 - treat unknown as fresh, avoid a stampede
+        return False
+    return entry is None
+
+
+_aggregate_refreshing: set = set()
+_aggregate_refresh_lock = threading.Lock()
+
+
+def _refresh_aggregate_in_background(board_type: str) -> None:
+    """Rebuild the aggregate on a daemon thread, at most once at a time.
+
+    A full-market aggregation is ~85s of rate-limited fragments. Serving the
+    stale snapshot immediately and refreshing behind the request keeps an
+    Eastmoney outage from turning every page load into a two-minute wait.
+    """
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    with _aggregate_refresh_lock:
+        if board_type in _aggregate_refreshing:
+            return
+        _aggregate_refreshing.add(board_type)
+
+    def _work() -> None:
+        try:
+            boards = _aggregate_shenwan_boards(board_type)
+            if boards:
+                _write_aggregate_cache(board_type, boards)
+        except Exception as exc:  # noqa: BLE001 - background work must not raise
+            logger.warning("background aggregate refresh failed: %s", exc)
+        finally:
+            with _aggregate_refresh_lock:
+                _aggregate_refreshing.discard(board_type)
+
+    threading.Thread(target=_work, name="aggregate-refresh", daemon=True).start()
 
 
 def _write_aggregate_cache(board_type: str, boards: List[Dict[str, Any]]) -> None:
@@ -1096,16 +1152,12 @@ def _aggregate_shenwan_boards(board_type: str) -> List[Dict[str, Any]]:
         for item in ordered
         if item.constituent_count > 0
     ]
-    # Cap the constituent union hard. The batch quote endpoint takes ~50
-    # symbols per request behind a 2-5s per-channel limiter, so an unbounded
-    # union of 300+ boards turns into hundreds of requests and takes minutes.
-    # When a real batch quote path is unavailable this returns [] quickly, and
-    # the caller degrades to "board quotes unavailable" instead of hanging.
-    return aggregate_board_quotes(
-        boards,
-        max_boards=AGGREGATED_MAX_BOARDS,
-        max_symbols=AGGREGATED_MAX_SYMBOLS,
-    )
+    # Cap the constituent union hard. The batch quote endpoint takes ~400
+    # symbols per request behind a 2-5s per-channel limiter, so the union decides
+    # the wall clock: all ~5.6k constituents is ~15 fragments. No cap here on
+    # purpose - the whole board set should be computable from constituent quotes
+    # when Eastmoney is down, and callers cache the result instead of recomputing.
+    return aggregate_board_quotes(boards)
 
 
 # --------------------------------------------------------------------------

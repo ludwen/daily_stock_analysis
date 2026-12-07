@@ -29,7 +29,7 @@ import logging
 import os
 import random
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -49,6 +49,9 @@ DEFAULT_BATCH_SOURCES = ("tencent", "sina")
 # starts failing outright (URL length), so 400 is the safe ceiling.
 DEFAULT_MAX_PER_REQUEST = 400
 MAX_PER_REQUEST_CEILING = 400
+# Fragments are independent; the per-channel limiter already serializes actual
+# traffic, so this only bounds memory and connection count.
+MAX_FRAGMENT_WORKERS = 6
 HTTP_TIMEOUT_SECONDS = 10.0
 
 # Sina expects a finance referer, Tencent a qq one; both serve GBK payloads.
@@ -448,6 +451,25 @@ class BatchQuoteFetcher:
             raise BatchQuoteError(f"{channel} returned no parseable rows")
         return parsed
 
+    def _fetch_fragment_guarded(
+        self,
+        channel: str,
+        symbols: Sequence[str],
+    ) -> Dict[str, Dict[str, Any]]:
+        """Fetch one fragment, falling back to per-symbol retries on failure."""
+        try:
+            return self._fetch_fragment(channel, symbols)
+        except Exception as exc:  # noqa: BLE001 - degrade per fragment
+            logger.warning(
+                "[batch_quote] channel=%s fragment of %d failed: %s",
+                channel,
+                len(symbols),
+                exc,
+            )
+            if not self._config.fallback_to_single:
+                raise
+            return self._fetch_single_by_single(channel, symbols)
+
     def fetch_symbols(
         self,
         stock_codes: Iterable[str],
@@ -470,21 +492,32 @@ class BatchQuoteFetcher:
             return {}
 
         symbols = list(mapping.keys())
+        fragments = _chunked(symbols, self._config.max_per_request)
         merged: Dict[str, Dict[str, Any]] = {}
-        for fragment in _chunked(symbols, self._config.max_per_request):
-            try:
-                merged.update(self._fetch_fragment(normalized_channel, fragment))
-            except Exception as exc:
-                logger.warning(
-                    "[batch_quote] channel=%s fragment of %d failed: %s",
-                    normalized_channel,
-                    len(fragment),
-                    exc,
-                )
-                if self._config.fallback_to_single:
-                    merged.update(self._fetch_single_by_single(normalized_channel, fragment))
-                else:
-                    raise
+        if len(fragments) <= 1:
+            for fragment in fragments:
+                merged.update(self._fetch_fragment_guarded(normalized_channel, fragment))
+        else:
+            # Fragments are independent, and every one of them waits out the
+            # per-channel limiter (2-5s by default). Running them serially made a
+            # whole-market pull take fragments x limiter seconds (~85s for 5637
+            # symbols); fanning out lets the limiter gate the channel as a whole
+            # instead of per fragment.
+            workers = min(MAX_FRAGMENT_WORKERS, len(fragments))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="batch-frag") as pool:
+                futures = [
+                    pool.submit(self._fetch_fragment_guarded, normalized_channel, fragment)
+                    for fragment in fragments
+                ]
+                for future in as_completed(futures):
+                    try:
+                        merged.update(future.result())
+                    except Exception as exc:  # noqa: BLE001 - partial batches are fine
+                        logger.warning(
+                            "[batch_quote] channel=%s fragment failed in flight: %s",
+                            normalized_channel,
+                            exc,
+                        )
 
         # Re-key by the caller's stock code and keep the symbol for debugging.
         result: Dict[str, Dict[str, Any]] = {}
