@@ -105,6 +105,12 @@ const TREE_TEXT = {
     matched: '命中',
     total: '总',
     metricsBanner: '多周期指标暂不可用（板块日线拉取失败），仅显示当日行情',
+    tradeDateLabel: '交易日',
+    tradeDateClear: '最新',
+    historicalArchived: '历史快照（本地归档板块行情）',
+    historicalRebuilt:
+      '历史快照（归档缺失，由板块日线重建；涨跌家数/领涨股可能为空）',
+    historicalDegraded: '部分历史字段不可用，详见 degraded 标记',
     columns: '列显示',
     colChg5d: '5日涨幅',
     colChg10d: '10日涨幅',
@@ -208,6 +214,12 @@ const TREE_TEXT = {
     matched: 'Matched',
     total: 'total',
     metricsBanner: 'Multi-period metrics unavailable (board daily bars failed); showing today only',
+    tradeDateLabel: 'Trade date',
+    tradeDateClear: 'Latest',
+    historicalArchived: 'Historical snapshot (local archived board quotes)',
+    historicalRebuilt:
+      'Historical snapshot (rebuilt from board daily bars; rise/fall counts and leaders may be missing)',
+    historicalDegraded: 'Some historical fields are degraded; see degraded codes',
     columns: 'Columns',
     colChg5d: '5D change',
     colChg10d: '10D change',
@@ -1032,7 +1044,12 @@ const BoardQuotesPanel: React.FC<BoardQuotesPanelProps> = ({ quotes, loading, te
   }
 
   if (!quotes?.ok) {
-    return <EmptyState title={text.quotesUnavailable} description={quotes?.error} />;
+    return (
+      <EmptyState
+        title={text.quotesUnavailable}
+        description={quotes?.message || quotes?.error}
+      />
+    );
   }
 
   const directionOptions: Array<{ value: string; label: string }> = [
@@ -1042,11 +1059,33 @@ const BoardQuotesPanel: React.FC<BoardQuotesPanelProps> = ({ quotes, loading, te
     { value: 'flat', label: text.dirFlat },
   ];
 
+  const tradeDateParam = searchParams.get('bdate') ?? '';
+  const historicalView = quotes.view_mode && quotes.view_mode !== 'live';
+  const rebuildDegraded = (quotes.degraded ?? []).some((code) =>
+    code === 'archive_miss_rebuilt_from_daily' || code === 'archive_force_rebuilt_from_daily',
+  );
+
   return (
     <div>
       {quotes.status === 'aggregated' ? (
         <div className="mb-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
           {quotes.note || text.quotesAggregated}
+        </div>
+      ) : null}
+
+      {historicalView ? (
+        <div
+          role="status"
+          data-testid="board-quotes-historical-banner"
+          className="mb-2 rounded-lg border border-border/70 bg-card/80 px-3 py-2 text-xs text-secondary-text"
+        >
+          <div>
+            {quotes.view_mode === 'archived' ? text.historicalArchived : text.historicalRebuilt}
+            {quotes.source ? <span className="ml-1 font-mono text-muted-text">({quotes.source})</span> : null}
+          </div>
+          {rebuildDegraded || (quotes.degraded?.length ?? 0) > 0 ? (
+            <div className="mt-1 text-warning">{quotes.note || text.historicalDegraded}</div>
+          ) : null}
         </div>
       ) : null}
 
@@ -1099,6 +1138,29 @@ const BoardQuotesPanel: React.FC<BoardQuotesPanelProps> = ({ quotes, loading, te
               aria-label={text.keyword}
               className="w-full rounded-lg border border-border bg-card py-1.5 pl-8 pr-3 text-sm text-foreground outline-none focus:border-[hsl(var(--primary))]"
             />
+          </div>
+
+          <div className="flex items-center gap-1.5 text-xs text-secondary-text">
+            <label htmlFor="board-trade-date" className="shrink-0">
+              {text.tradeDateLabel}
+            </label>
+            <input
+              id="board-trade-date"
+              data-testid="board-trade-date"
+              type="date"
+              value={tradeDateParam}
+              onChange={(event) => updateQuery({ bdate: event.target.value || null })}
+              className="rounded-lg border border-border bg-card px-2 py-1.5 text-sm text-foreground outline-none focus:border-[hsl(var(--primary))]"
+            />
+            {tradeDateParam ? (
+              <button
+                type="button"
+                onClick={() => updateQuery({ bdate: null })}
+                className="rounded-lg border border-border bg-card px-2 py-1.5 text-xs text-secondary-text hover:text-foreground"
+              >
+                {text.tradeDateClear}
+              </button>
+            ) : null}
           </div>
 
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -1393,6 +1455,8 @@ const BoardQuotesPanel: React.FC<BoardQuotesPanelProps> = ({ quotes, loading, te
 
 const IndustryPage: React.FC = () => {
   const { language } = useUiLanguage();
+  const [searchParams] = useSearchParams();
+  const boardTradeDate = searchParams.get('bdate') ?? '';
   const langKey: LangKey = language === 'en' ? 'en' : 'zh';
   const text = TREE_TEXT[langKey];
 
@@ -1436,14 +1500,21 @@ const IndustryPage: React.FC = () => {
     async (force = false) => {
       setQuotesLoading(true);
       try {
-        setQuotes(await industryApi.getBoardQuotes('industry', force, true));
+        setQuotes(
+          await industryApi.getBoardQuotes(
+            'industry',
+            force,
+            true,
+            boardTradeDate || undefined,
+          ),
+        );
       } catch {
         setQuotes({ ok: false, board_type: 'industry', boards: [], count: 0 });
       } finally {
         setQuotesLoading(false);
       }
     },
-    [],
+    [boardTradeDate],
   );
 
   const loadTheme = useCallback(async () => {
@@ -1458,9 +1529,12 @@ const IndustryPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (tab === 'quotes' && quotes === null) void loadQuotes();
+    if (tab === 'quotes') void loadQuotes();
+  }, [tab, boardTradeDate, loadQuotes]);
+
+  useEffect(() => {
     if (tab === 'theme' && theme === null) void loadTheme();
-  }, [tab, quotes, theme, loadQuotes, loadTheme]);
+  }, [tab, theme, loadTheme]);
 
   const selectNode = useCallback(
     async (node: { name: string; code: string; level: 'l1' | 'l2' | 'l3' }) => {

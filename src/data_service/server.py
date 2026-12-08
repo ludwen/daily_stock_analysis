@@ -23,6 +23,11 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
+from src.config import setup_env
+
+# Match ``main.py``: persist ``ENV_FILE`` (runtime.env) before cache paths resolve.
+setup_env()
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 

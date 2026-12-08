@@ -547,7 +547,7 @@ class TestBoardQuotesEnrichment:
     def quotes_api(self, monkeypatch):
         from api.v1.endpoints import industry as industry_endpoint
 
-        def fake_raw(board_type, *, force_refresh=False):
+        def fake_raw(board_type, *, force_refresh=False, trade_date=""):
             return {
                 "ok": True,
                 "status": "eastmoney",
@@ -562,7 +562,7 @@ class TestBoardQuotesEnrichment:
         monkeypatch.setattr(
             industry_endpoint.bm,
             "build_board_multi_period",
-            lambda codes, limit=120, budget_seconds=None: SERIES,
+            lambda codes, limit=120, budget_seconds=None, as_of=None: SERIES,
         )
         monkeypatch.setattr(industry_endpoint, "_schedule_remaining_warmup", lambda rows, history: None)
         app = FastAPI()
@@ -581,7 +581,7 @@ class TestBoardQuotesEnrichment:
             captured.setdefault("budget", budget_seconds)
             return {"ok": True, "as_of": "2026-12-04", "series": {}, "summaries": {}}
 
-        monkeypatch.setattr(endpoint, "_raw_board_quotes", lambda board_type, *, force_refresh=False: {
+        monkeypatch.setattr(endpoint, "_raw_board_quotes", lambda board_type, *, force_refresh=False, trade_date="": {
             "ok": True, "status": "eastmoney", "board_type": board_type, "source": "eastmoney",
             "boards": [dict(board) for board in BOARDS], "count": len(BOARDS), "as_of": "2026-12-04",
         })
@@ -653,3 +653,108 @@ class TestBoardQuotesEnrichment:
         row = payload["boards"][0]
         assert row["phase"] is None
         assert row["chg_5d"] is None
+
+
+class TestBoardQuotesTradeDate:
+    @pytest.fixture()
+    def trade_date_api(self, monkeypatch):
+        import datetime as dt
+
+        from api.v1.endpoints import industry as industry_endpoint
+
+        monkeypatch.setattr(
+            industry_endpoint,
+            "_board_session_dates",
+            lambda: (dt.date(2026, 12, 8), dt.date(2026, 12, 5)),
+        )
+        monkeypatch.setattr(
+            industry_endpoint.bm,
+            "build_board_multi_period",
+            lambda codes, limit=120, budget_seconds=None, as_of=None: {
+                "ok": True,
+                "as_of": as_of or "2026-12-04",
+                "series": {},
+                "summaries": {},
+            },
+        )
+        monkeypatch.setattr(industry_endpoint, "_schedule_remaining_warmup", lambda rows, history: None)
+        app = FastAPI()
+        app.include_router(industry_endpoint.router, prefix="/api/v1/industry")
+        return TestClient(app), industry_endpoint
+
+    def test_invalid_trade_date_returns_422(self, trade_date_api):
+        client, _ = trade_date_api
+        response = client.get("/api/v1/industry/board-quotes", params={"trade_date": "20261204"})
+        assert response.status_code == 422
+
+    def test_archive_hit_returns_archived_view(self, trade_date_api, monkeypatch):
+        client, endpoint = trade_date_api
+
+        def fake_historical(board_type, trade_date, *, force_refresh=False):
+            assert trade_date == "2026-12-04"
+            return {
+                "ok": True,
+                "status": "archived",
+                "view_mode": "archived",
+                "board_type": board_type,
+                "source": "eastmoney",
+                "boards": [dict(BOARDS[0])],
+                "count": 1,
+                "as_of": trade_date,
+                "trade_date": trade_date,
+            }
+
+        monkeypatch.setattr(endpoint, "_raw_board_quotes_historical", fake_historical)
+        response = client.get(
+            "/api/v1/industry/board-quotes",
+            params={"trade_date": "2026-12-04", "include_metrics": "false"},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["view_mode"] == "archived"
+        assert payload["trade_date"] == "2026-12-04"
+        assert payload["status"] == "archived"
+
+    def test_archive_miss_rebuilds_from_daily(self, trade_date_api, monkeypatch):
+        client, endpoint = trade_date_api
+        captured = {}
+
+        monkeypatch.setattr(endpoint, "_read_board_quotes_archive", lambda *args, **kwargs: None)
+
+        def fake_rebuild(board_type, trade_date):
+            captured["trade_date"] = trade_date
+            return {
+                "ok": True,
+                "status": "historical_daily",
+                "view_mode": "historical_daily",
+                "board_type": board_type,
+                "source": "board_daily_rebuild",
+                "boards": [dict(BOARDS[0])],
+                "count": 1,
+                "as_of": trade_date,
+                "trade_date": trade_date,
+                "degraded": ["archive_miss_rebuilt_from_daily"],
+            }
+
+        monkeypatch.setattr(endpoint, "_rebuild_board_quotes_from_daily", fake_rebuild)
+        response = client.get(
+            "/api/v1/industry/board-quotes",
+            params={"trade_date": "2026-12-04"},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert captured["trade_date"] == "2026-12-04"
+        assert payload["view_mode"] == "historical_daily"
+        assert payload["status"] == "historical_daily"
+        assert "archive_miss_rebuilt_from_daily" in (payload.get("degraded") or [])
+
+    def test_future_trade_date_is_rejected(self, trade_date_api):
+        client, _ = trade_date_api
+        response = client.get(
+            "/api/v1/industry/board-quotes",
+            params={"trade_date": "2099-01-01", "include_metrics": "false"},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["ok"] is False
+        assert "invalid_date" in payload["degraded"]

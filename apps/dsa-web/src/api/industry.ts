@@ -112,11 +112,16 @@ export interface BoardQuoteRow {
 
 export interface BoardQuotesResponse {
   ok: boolean;
-  status?: 'eastmoney' | 'aggregated' | 'unavailable';
+  status?: 'eastmoney' | 'aggregated' | 'archived' | 'historical_daily' | 'local_only' | 'unavailable';
+  /** live=盘中/最新；archived=本地归档；historical_daily=日线重建 */
+  view_mode?: 'live' | 'archived' | 'historical_daily';
   board_type: 'industry' | 'concept';
   source?: string;
+  /** Requested trade date when replaying history (`YYYY-MM-DD`). */
+  trade_date?: string;
   /** Trading day the quotes belong to (`YYYY-MM-DD`). */
   as_of?: string;
+  degraded?: string[];
   /** Cut-off trading day of the multi-period metrics. */
   metrics_as_of?: string;
   /** False when the daily-bar batch failed and every multi-period field is null. */
@@ -221,12 +226,14 @@ export const industryApi = {
     boardType: 'industry' | 'concept',
     forceRefresh = false,
     includeMetrics = true,
+    tradeDate?: string,
   ): Promise<BoardQuotesResponse> {
     const res = await apiClient.get<BoardQuotesResponse>('/api/v1/industry/board-quotes', {
       params: {
         board_type: boardType,
         force_refresh: forceRefresh,
         include_metrics: includeMetrics,
+        ...(tradeDate ? { trade_date: tradeDate } : {}),
       },
       // A cold board pull (Eastmoney + 60-day metrics) measures ~60s; the
       // client-wide 30s timeout would abort it and wrongly show "unavailable".

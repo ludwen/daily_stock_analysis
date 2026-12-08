@@ -20,6 +20,8 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import date as date_type
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
@@ -46,6 +48,8 @@ BOARD_HISTORY_MAX_BOARDS = 24
 # reach are filled by the background warmer, so a tight budget costs freshness
 # on the tail, never a blocked page.
 BOARD_HISTORY_DEADLINE_SEC = 14.0
+HISTORICAL_BOARD_DAILY_LIMIT = 5
+HISTORICAL_BOARD_DAILY_BUDGET_SEC = 45.0
 THEME_CLIST_TIMEOUT_SEC = 10.0
 THEME_PROXY_TIMEOUT_SEC = 30.0
 BOARD_HISTORY_LIMIT = 60
@@ -502,11 +506,19 @@ def get_board_quotes(
     board_type: str = Query("industry", pattern="^(industry|concept)$", description="industry=行业板块，concept=概念板块"),
     force_refresh: bool = Query(False, description="绕过缓存强制拉取"),
     include_metrics: bool = Query(True, description="是否附带多周期指标与板块阶段"),
+    trade_date: str = Query("", description="交易日 YYYY-MM-DD，留空为最近/盘中快照"),
 ) -> Dict[str, Any]:
+    _, parse_err = _parse_board_trade_date(trade_date)
+    if parse_err == "invalid_format":
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_date", "message": "trade_date 须为 YYYY-MM-DD"},
+        )
     return _load_board_quotes(
         board_type,
         force_refresh=force_refresh,
         include_metrics=include_metrics,
+        trade_date=trade_date,
     )
 
 
@@ -515,12 +527,30 @@ def _load_board_quotes(
     *,
     force_refresh: bool = False,
     include_metrics: bool = True,
+    trade_date: str = "",
 ) -> Dict[str, Any]:
     """Board snapshot rows plus optional multi-period metrics."""
+    parsed, parse_err = _parse_board_trade_date(trade_date)
+    if parse_err == "future":
+        iso = parsed.isoformat() if parsed else str(trade_date or "").strip()
+        return {
+            "ok": False,
+            "status": "unavailable",
+            "view_mode": "live",
+            "board_type": board_type,
+            "boards": [],
+            "count": 0,
+            "as_of": "",
+            "trade_date": iso,
+            "error": "invalid_date",
+            "message": "不能查询未来交易日",
+            "degraded": ["invalid_date"],
+        }
     result, _ = _build_board_table(
         board_type,
         force_refresh=force_refresh,
         include_metrics=include_metrics,
+        trade_date=trade_date,
     )
     return result
 
@@ -530,6 +560,7 @@ def _build_board_table(
     *,
     force_refresh: bool = False,
     include_metrics: bool = True,
+    trade_date: str = "",
     series_payload: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Build the board table and also return the raw history payload.
@@ -540,22 +571,28 @@ def _build_board_table(
     back instead of fetching it a second time. ``series_payload`` lets that
     caller inject history it already fetched.
     """
-    payload = _raw_board_quotes(board_type, force_refresh=force_refresh)
+    payload = _raw_board_quotes(
+        board_type,
+        force_refresh=force_refresh,
+        trade_date=trade_date,
+    )
     rows = [row for row in (payload.get("boards") or []) if isinstance(row, dict)]
     as_of = str(payload.get("as_of") or "")
 
     metrics_as_of = ""
     metrics_available = False
     history = dict(series_payload or {})
+    metrics_cutoff = _board_metrics_as_of(trade_date, payload)
     if include_metrics and rows and not history:
         history_codes = _boards_needing_history(rows)
         if len(history_codes) < len(rows):
-            payload = {**payload, "degraded": ["board_history_truncated"]}
+            payload = {**payload, "degraded": _merge_degraded(payload, ["board_history_truncated"])}
         metrics_ok, fetched = _call_with_deadline(
             lambda: bm.build_board_multi_period(
                 history_codes,
                 limit=BOARD_HISTORY_LIMIT,
                 budget_seconds=BOARD_HISTORY_DEADLINE_SEC,
+                as_of=metrics_cutoff or None,
             ),
             BOARD_HISTORY_DEADLINE_SEC,
             "board_history",
@@ -661,8 +698,298 @@ def _series_as_of(series_payload: Dict[str, Any]) -> str:
     return str((series_payload or {}).get("as_of") or "")
 
 
-def _raw_board_quotes(board_type: str, *, force_refresh: bool = False) -> Dict[str, Any]:
+def _merge_degraded(payload: Dict[str, Any], codes: List[str]) -> List[str]:
+    merged: List[str] = []
+    seen: set[str] = set()
+    for source in (payload.get("degraded"), codes):
+        if not source:
+            continue
+        for item in source:
+            key = str(item or "").strip()
+            if key and key not in seen:
+                seen.add(key)
+                merged.append(key)
+    return merged
+
+
+def _parse_board_trade_date(raw: str) -> Tuple[Optional[date_type], Optional[str]]:
+    """Parse ``trade_date``; errors are ``invalid_format`` or ``future``."""
+    text = str(raw or "").strip()
+    if not text:
+        return None, None
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None, "invalid_format"
+    current_session, _ = _board_session_dates()
+    if parsed > current_session:
+        return parsed, "future"
+    return parsed, None
+
+
+def _board_session_dates() -> Tuple[date_type, Optional[date_type]]:
+    """Most recent A-share session at or before the market-local calendar day."""
+    from src.core.trading_calendar import get_market_now, get_trading_dates
+
+    today = get_market_now("cn").date()
+    sessions = get_trading_dates("cn", today - timedelta(days=30), today)
+    if sessions is None:
+        return today, None
+    earlier = [session.date() for session in sessions if session.date() <= today]
+    if not earlier:
+        return today, None
+    return earlier[-1], (earlier[-2] if len(earlier) > 1 else None)
+
+
+def _board_quotes_use_live_path(trade_date: Optional[date_type]) -> bool:
+    if trade_date is None:
+        return True
+    current_session, _ = _board_session_dates()
+    return trade_date >= current_session
+
+
+def _board_metrics_as_of(trade_date: str, payload: Dict[str, Any]) -> str:
+    parsed, _ = _parse_board_trade_date(trade_date)
+    if parsed is not None and not _board_quotes_use_live_path(parsed):
+        return parsed.isoformat()
+    explicit = str(payload.get("trade_date") or "").strip()
+    return explicit
+
+
+def _read_board_quotes_archive(trade_date: str, board_type: str) -> Optional[Dict[str, Any]]:
+    from src.data_service.cache import DataCache
+    from src.data_service.contracts import DataKey, DataType
+
+    key = DataKey.build(
+        DataType.SECTOR_QUOTE_EM,
+        "ARCHIVE",
+        {"date": trade_date, "board_type": board_type},
+    )
+    try:
+        entry = DataCache.get_instance().get(key)
+    except Exception as exc:  # noqa: BLE001 - archive is optional
+        logger.debug("board quote archive read skipped: %s", exc)
+        return None
+    if entry is None or not isinstance(entry.payload, dict):
+        return None
+    boards = entry.payload.get("boards")
+    if not isinstance(boards, list) or not boards:
+        return None
+    cleaned = [row for row in boards if isinstance(row, dict)]
+    if not cleaned:
+        return None
+    return {
+        "ok": True,
+        "status": "archived",
+        "view_mode": "archived",
+        "board_type": board_type,
+        "source": str(entry.source or "eastmoney"),
+        "boards": cleaned,
+        "count": len(cleaned),
+        "as_of": trade_date,
+        "trade_date": trade_date,
+    }
+
+
+def _bar_on_trade_date(bars: List[Dict[str, Any]], trade_date: str) -> Optional[Dict[str, Any]]:
+    target = str(trade_date or "").strip()[:10]
+    if not target:
+        return None
+    for bar in reversed(bars or []):
+        if str(bar.get("date") or "")[:10] == target:
+            return bar
+    return None
+
+
+def _board_row_from_daily(
+    bk_code: str,
+    name: str,
+    bar: Optional[Dict[str, Any]],
+    *,
+    stock_count: Optional[int] = None,
+) -> Dict[str, Any]:
+    amount = _num((bar or {}).get("amount"))
+    change_pct = _num((bar or {}).get("change_pct"))
+    return {
+        "bk_code": bk_code,
+        "name": name,
+        "change_pct": change_pct,
+        "amount": amount,
+        "amount_yi": None if amount is None else round(amount / 1e8, 2),
+        "turnover_rate": _num((bar or {}).get("turnover_pct")),
+        "main_net_inflow": None,
+        "main_net_inflow_yi": None,
+        "main_inflow_pct": None,
+        "rise_count": None,
+        "fall_count": None,
+        "flat_count": None,
+        "breadth": None,
+        "leader_stock": "",
+        "leader_code": "",
+        "leader_change_pct": None,
+        "stock_count": stock_count,
+        "source": "board_daily",
+    }
+
+
+def _rebuild_board_quotes_from_daily(
+    board_type: str,
+    trade_date: str,
+) -> Dict[str, Any]:
+    """Rebuild a settled day's board table from per-board daily bars."""
+    from src.data_service import board_history
+
+    if board_type == "concept":
+        return {
+            "ok": True,
+            "status": "unavailable",
+            "view_mode": "historical_daily",
+            "board_type": board_type,
+            "boards": [],
+            "count": 0,
+            "as_of": trade_date,
+            "trade_date": trade_date,
+            "message": "概念板块无本地清单，仅能查看已归档的交易日快照",
+            "degraded": ["concept_archive_required"],
+        }
+
+    catalog = _local_shenwan_boards("industry")
+    if not catalog:
+        return {
+            "ok": False,
+            "status": "unavailable",
+            "view_mode": "historical_daily",
+            "board_type": board_type,
+            "boards": [],
+            "count": 0,
+            "as_of": trade_date,
+            "trade_date": trade_date,
+            "error": "board_catalog_unavailable",
+            "message": "申万行业清单不可用，无法由日线重建板块涨跌榜",
+        }
+
+    codes = [str(row.get("bk_code") or "").strip().upper() for row in catalog if row.get("bk_code")]
+    name_map = {
+        str(row.get("bk_code") or "").strip().upper(): str(row.get("name") or "")
+        for row in catalog
+        if row.get("bk_code")
+    }
+    stock_counts = {
+        str(row.get("bk_code") or "").strip().upper(): int(row.get("stock_count") or 0)
+        for row in catalog
+        if row.get("bk_code")
+    }
+    try:
+        batch = board_history.fetch_board_daily_batch(
+            codes,
+            limit=HISTORICAL_BOARD_DAILY_LIMIT,
+            as_of=trade_date,
+            total_budget_seconds=HISTORICAL_BOARD_DAILY_BUDGET_SEC,
+            board_names=name_map,
+            board_constituents=_board_constituent_map(codes),
+        )
+    except Exception as exc:  # noqa: BLE001 - degrade instead of 500
+        logger.warning("historical board quotes rebuild failed: %s", exc)
+        batch = {}
+
+    series = dict((batch or {}).get("series") or {})
+    boards: List[Dict[str, Any]] = []
+    for code in codes:
+        bar = _bar_on_trade_date(series.get(code) or [], trade_date)
+        if bar is None:
+            continue
+        boards.append(
+            _board_row_from_daily(
+                code,
+                name_map.get(code, ""),
+                bar,
+                stock_count=stock_counts.get(code) or None,
+            )
+        )
+    boards.sort(
+        key=lambda row: (
+            row.get("change_pct") is None,
+            -float(row.get("change_pct") or 0.0),
+        )
+    )
+    note = "归档快照缺失，已用板块日线重建涨跌与成交额；涨跌家数/领涨股未收录"
+    if not boards:
+        return {
+            "ok": False,
+            "status": "historical_daily",
+            "view_mode": "historical_daily",
+            "board_type": board_type,
+            "source": "board_daily_rebuild",
+            "boards": [],
+            "count": 0,
+            "as_of": trade_date,
+            "trade_date": trade_date,
+            "degraded": ["archive_miss_rebuilt_from_daily"],
+            "message": "未能从板块日线重建该交易日的涨跌榜",
+        }
+    return {
+        "ok": True,
+        "status": "historical_daily",
+        "view_mode": "historical_daily",
+        "board_type": board_type,
+        "source": "board_daily_rebuild",
+        "boards": boards,
+        "count": len(boards),
+        "as_of": trade_date,
+        "trade_date": trade_date,
+        "degraded": ["archive_miss_rebuilt_from_daily"],
+        "note": note,
+    }
+
+
+def _raw_board_quotes_historical(
+    board_type: str,
+    trade_date: str,
+    *,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    if not force_refresh:
+        archived = _read_board_quotes_archive(trade_date, board_type)
+        if archived:
+            return archived
+    rebuilt = _rebuild_board_quotes_from_daily(board_type, trade_date)
+    if force_refresh and rebuilt.get("ok"):
+        rebuilt = {
+            **rebuilt,
+            "degraded": _merge_degraded(rebuilt, ["archive_force_rebuilt_from_daily"]),
+        }
+    return rebuilt
+
+
+def _raw_board_quotes(
+    board_type: str,
+    *,
+    force_refresh: bool = False,
+    trade_date: str = "",
+) -> Dict[str, Any]:
     """Cached Eastmoney board quotes, with the aggregated fallback."""
+    parsed, parse_err = _parse_board_trade_date(trade_date)
+    if parse_err == "future":
+        iso = parsed.isoformat() if parsed else str(trade_date or "").strip()
+        return {
+            "ok": False,
+            "status": "unavailable",
+            "view_mode": "live",
+            "board_type": board_type,
+            "boards": [],
+            "count": 0,
+            "as_of": "",
+            "trade_date": iso,
+            "error": "invalid_date",
+            "degraded": ["invalid_date"],
+        }
+    if parsed is not None and not _board_quotes_use_live_path(parsed):
+        return _raw_board_quotes_historical(
+            board_type,
+            parsed.isoformat(),
+            force_refresh=force_refresh,
+        )
+
     from src.data_service.contracts import DataKey, DataType
     from src.data_service.service import get_data_service
 
@@ -678,6 +1005,7 @@ def _raw_board_quotes(board_type: str, *, force_refresh: bool = False) -> Dict[s
         return {
             "ok": True,
             "status": "eastmoney",
+            "view_mode": "live",
             "board_type": board_type,
             "source": result.source,
             "boards": raw.get("boards") or [],
@@ -698,7 +1026,7 @@ def _raw_board_quotes(board_type: str, *, force_refresh: bool = False) -> Dict[s
     if cached_aggregate:
         if _aggregate_cache_is_stale(board_type):
             _refresh_aggregate_in_background(board_type)
-        return cached_aggregate
+        return {**cached_aggregate, "view_mode": cached_aggregate.get("view_mode") or "live"}
     aggregated_ok, aggregated = _call_with_deadline(
         lambda: _aggregate_shenwan_boards(board_type),
         AGGREGATED_DEADLINE_SEC,
@@ -709,6 +1037,7 @@ def _raw_board_quotes(board_type: str, *, force_refresh: bool = False) -> Dict[s
         return {
             "ok": True,
             "status": "aggregated",
+            "view_mode": "live",
             "board_type": board_type,
             "source": "shenwan_aggregated",
             "boards": aggregated,
@@ -733,6 +1062,7 @@ def _raw_board_quotes(board_type: str, *, force_refresh: bool = False) -> Dict[s
         return {
             "ok": True,
             "status": "local_only",
+            "view_mode": "live",
             "board_type": board_type,
             "source": "shenwan_snapshot",
             "boards": local_boards,

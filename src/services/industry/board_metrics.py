@@ -575,6 +575,7 @@ def build_board_multi_period(
     *,
     limit: int = 120,
     budget_seconds: Optional[float] = None,
+    as_of: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Fetch daily bars for many boards in one data-layer call.
 
@@ -602,6 +603,8 @@ def build_board_multi_period(
         return {}
 
     kwargs: Dict[str, Any] = {"limit": limit, "market": "cn"}
+    if as_of:
+        kwargs["as_of"] = str(as_of).strip()
     if budget_seconds is not None and budget_seconds > 0:
         kwargs["total_budget_seconds"] = float(budget_seconds)
     # Board names and member lists feed the fallback chain. Without them the

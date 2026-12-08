@@ -284,6 +284,14 @@ describe('IndustryPage board quotes', () => {
     expect(getBoardDailyBatch).toHaveBeenCalledTimes(1);
   });
 
+  it('loads board quotes for a trade date persisted in the URL', async () => {
+    renderPage('/industry?bdate=2026-12-04');
+    await openQuotesTab();
+    await waitFor(() =>
+      expect(getBoardQuotes).toHaveBeenCalledWith('industry', false, true, '2026-12-04'),
+    );
+  });
+
   it('restores filters and sort from the URL query on first render', async () => {
     renderPage('/industry?bdir=up&bs=chg_5d&bo=asc');
 
