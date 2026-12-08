@@ -25,6 +25,7 @@ from api.v1.endpoints import (
     history,
     industry,
     intelligence,
+    ladder,
     portfolio,
     stocks,
     system_config,
@@ -111,6 +112,12 @@ router.include_router(
     industry.router,
     prefix="/industry",
     tags=["Industry"]
+)
+
+router.include_router(
+    ladder.router,
+    prefix="/ladder",
+    tags=["Ladder"]
 )
 
 router.include_router(

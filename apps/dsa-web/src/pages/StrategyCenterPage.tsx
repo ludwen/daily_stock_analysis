@@ -16,15 +16,17 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { strategyApi } from '../api/strategy';
+import { isBreakRun, strategyApi } from '../api/strategy';
 import type {
+  BreakPick,
+  BreakRunResponse,
   StrategyBoardRow,
   StrategyMeta,
   StrategyOverview,
   StrategyPick,
   StrategyRunResponse,
 } from '../api/strategy';
-import { AppPage, Badge, Button, EmptyState, InlineAlert, PageHeader } from '../components/common';
+import { AppPage, Badge, Button, EmptyState, InlineAlert, PageHeader, Tooltip } from '../components/common';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import { cn } from '../utils/cn';
 
@@ -98,6 +100,10 @@ const PAGE_TEXT = {
     strategiesSubtitle: '四种策略对应四种市场环境，先看当前命中数再挑',
     picksCount: '今日命中 {count} 只',
     picksCountZero: '今日暂无命中',
+    familyBoard: '板块策略',
+    familyBoardHint: '以板块强弱与资金活跃度为锚',
+    familyBreak: '断板一进二',
+    familyBreakHint: '空间龙断板后抓首板（D0/D1），流通市值 60 亿以下',
     boardGate: '板块条件',
     stockGate: '个股条件',
     catalogError: '策略列表加载失败',
@@ -154,23 +160,84 @@ const PAGE_TEXT = {
     rejectedGroupChase: '因为追高风险被剔除',
     rejectedGroupAvoid: '因为走势风险被剔除',
     rejectedGroupOther: '其他原因被剔除',
+    rejectedGroupBelowScore: '评分未达门槛',
+    rejectedGroupHardGate: '未晋级二板',
+    rejectedGroupCapExcluded: '超市值剔除',
     rejectedMore: '等 {count} 只',
     degradedTitle: '数据提示',
     degradedUnknown: '部分数据暂不可用：{code}',
     degradedMap: {
       board_history_unavailable: '板块多周期历史暂不可用，已降为只看当日行情',
       stock_budget_trimmed: '候选股过多已自动缩短到前 400 只',
-      quote_unavailable: '个股行情获取失败，相关字段显示为 --',
+      quote_unavailable: '个股行情缺失，相关字段显示 --；断板策略改用成交额估算流通市值',
       fund_flow_unavailable: '资金流数据暂不可用，主力净流入相关判断已放宽',
       board_quotes_unavailable: '板块行情暂不可用，本次只按个股数据筛选',
       board_quote_partial: '部分板块行情获取失败，本次只在成功取到行情的板块中筛选',
       boards_truncated: '符合条件的板块过多，只扫描了优先级最高的若干个',
       board_unmapped: '部分东财板块未匹配到申万行业，已跳过',
       constituents_unavailable: '部分板块的成分股暂不可用，已跳过',
+      no_break_signal: '最近没有空间龙断板（≥6板龙头未晋级），断板1进2 无从谈起',
+      promotion_unknown: '次日晋级情况待竞价确认（竞价日 {auction_day}）',
+      promotion_data_unavailable: '竞价日涨停池缺失，晋级判定降级为待确认',
+      concept_unavailable: '概念归属暂不可用，概念热度已退化为默认值',
     } as Record<string, string>,
     strategyFallbackName: '策略',
     score: '评分',
     statsScanned: '扫描 {boards} 个板块 / {stocks} 只个股，命中 {matched} 个板块',
+    /* ---- break_1to2 copy ---- */
+    breakStatsScanned: '首板池 {firstBoards} 只，候选 {total} 只，入选 {passed} 只',
+    breakContextDragon: '空间龙断板',
+    breakContextDragonTheme: '龙头题材',
+    breakContextNoDragon: '暂无空间龙断板记录',
+    breakContextSample: '样本日 {asOf} → 竞价日 {auctionDay}',
+    breakContextPromotion: '昨日首板晋级率 {pct}',
+    breakContextPromotionUnknown: '晋级率待确认',
+    breakContextCap: '市值上限 {cap} 亿',
+    breakContextCounts: '入选 {passed} / 候选 {total}',
+    breakFunnelTitle: '筛选漏斗',
+    breakFunnelPool: '涨停池',
+    breakFunnelFirstBoard: '首板 {count}',
+    breakFunnelUniverse: '排除 ST/北交/20cm -{count}',
+    breakFunnelYizi: '排除一字板 -{count}',
+    breakFunnelOverCap: '超市值 -{count}',
+    breakFunnelCapUnknown: '市值缺失 -{count}',
+    breakFunnelNonFirst: '非首板 -{count}',
+    breakFunnelCandidate: '候选 {count}',
+    breakFunnelPassed: '入选 {count}',
+    breakSortScore: '综合分优先',
+    breakSortStrength: '首板强度优先',
+    breakSortChange: '当日涨幅优先',
+    breakSortCapAsc: '流通市值升序',
+    breakFilterSolo: '只看独苗',
+    breakFilterThemeFirst: '只看题材第一',
+    breakFloatCap: '流通市值(亿)',
+    breakSealAmount: '封板资金(亿)',
+    breakCount: '炸板次数',
+    breakFirstLimit: '首封时间',
+    breakLimitType: '板型',
+    breakBoards: '连板数',
+    breakStrengthTitle: '首板强度',
+    breakStrengthSpeed: '速度',
+    breakStrengthHeat: '热度',
+    breakStrengthPosition: '卡位',
+    breakStrengthQuality: '品相',
+    breakStrengthEmpty: '首板强度暂不可用',
+    breakPositionTitle: '身位',
+    breakThemeRank: '题材身位',
+    breakConceptRank: '概念身位',
+    breakThemeFirst: '题材第一',
+    breakRankValue: '第 {rank} 位',
+    breakMatchedConcept: '匹配概念',
+    breakRawScore: '原始分 {score}',
+    breakFactorTitle: '命中因子',
+    breakFactorEmpty: '暂无因子明细',
+    breakTierTitle: '档位命中',
+    breakRawReasonsTitle: '判断依据',
+    breakEmptyTitle: '今天没有空间龙断板事件',
+    breakEmptyDescription:
+      '断板1进2 需要先有一只 ≥6 板的龙头断板作为前提。今天没有触发，属于正常情况，不用勉强找票。',
+    breakHintTitle: '补充说明',
+    breakLoading: '正在回溯空间龙断板与首板池…',
     linkBoard: '查看板块',
   },
   en: {
@@ -235,6 +302,10 @@ const PAGE_TEXT = {
     strategiesSubtitle: 'Four playbooks for four market regimes',
     picksCount: '{count} picks today',
     picksCountZero: 'No picks today',
+    familyBoard: 'Sector strategies',
+    familyBoardHint: 'Anchored on sector strength and capital activity',
+    familyBreak: 'Break 1-to-2',
+    familyBreakHint: 'Split by float cap, hunting first boards that promote',
     boardGate: 'Board filter',
     stockGate: 'Stock filter',
     catalogError: 'Failed to load strategy list',
@@ -291,23 +362,84 @@ const PAGE_TEXT = {
     rejectedGroupChase: 'Rejected for chase risk',
     rejectedGroupAvoid: 'Rejected for trend risk',
     rejectedGroupOther: 'Rejected for other reasons',
+    rejectedGroupBelowScore: 'Below the minimum score',
+    rejectedGroupHardGate: 'Did not promote to a 2nd board',
+    rejectedGroupCapExcluded: 'Above the float-cap ceiling',
     rejectedMore: '+{count} more',
     degradedTitle: 'Data notice',
     degradedUnknown: 'Some data is unavailable: {code}',
     degradedMap: {
       board_history_unavailable: 'Board multi-period history is unavailable; using today only',
       stock_budget_trimmed: 'Too many candidates; trimmed to the first 400 stocks',
-      quote_unavailable: 'Stock quotes failed; related fields show --',
+      quote_unavailable: 'Stock quotes are missing; related fields show --, and the break strategy falls back to turnover',
       fund_flow_unavailable: 'Fund flow unavailable; inflow conditions relaxed',
       board_quotes_unavailable: 'Board quotes unavailable; screened on stock data only',
       board_quote_partial: 'Some boards failed to load; screened only the ones that returned',
       boards_truncated: 'Too many matching boards; only the highest-priority ones were scanned',
       board_unmapped: 'Some boards could not be mapped to a Shenwan industry and were skipped',
       constituents_unavailable: 'Constituents unavailable for some boards; skipped',
+      no_break_signal: 'No space leader broke its streak (a 6+ board leader failing to promote), so break 1-to-2 has nothing to hunt',
+      promotion_unknown: 'Next-day promotion awaits the auction close (auction day {auction_day})',
+      promotion_data_unavailable: 'The auction-day limit-up pool is missing; promotion is reported as pending',
+      concept_unavailable: 'Concept membership is unavailable; concept heat falls back to defaults',
     } as Record<string, string>,
     strategyFallbackName: 'Strategy',
     score: 'Score',
     statsScanned: 'Scanned {boards} boards / {stocks} stocks, matched {matched}',
+    /* ---- break_1to2 copy ---- */
+    breakStatsScanned: '{firstBoards} first boards, {total} candidates, {passed} picks',
+    breakContextDragon: 'Space leader broke',
+    breakContextDragonTheme: 'Leader theme',
+    breakContextNoDragon: 'No space leader break recorded',
+    breakContextSample: 'Sample day {asOf} → auction day {auctionDay}',
+    breakContextPromotion: 'Yesterday’s 1-to-2 promotion {pct}',
+    breakContextPromotionUnknown: 'Promotion pending',
+    breakContextCap: 'Float cap ceiling {cap} (100M)',
+    breakContextCounts: '{passed} picks / {total} candidates',
+    breakFunnelTitle: 'Funnel',
+    breakFunnelPool: 'Limit-up pool',
+    breakFunnelFirstBoard: 'first boards {count}',
+    breakFunnelUniverse: 'ST/BSE/20cm -{count}',
+    breakFunnelYizi: 'one-word boards -{count}',
+    breakFunnelOverCap: 'over cap -{count}',
+    breakFunnelCapUnknown: 'cap unknown -{count}',
+    breakFunnelNonFirst: 'non-first boards -{count}',
+    breakFunnelCandidate: 'candidates {count}',
+    breakFunnelPassed: 'picks {count}',
+    breakSortScore: 'Composite score',
+    breakSortStrength: 'First-board strength',
+    breakSortChange: 'Daily change',
+    breakSortCapAsc: 'Float cap (ascending)',
+    breakFilterSolo: 'Solo only',
+    breakFilterThemeFirst: 'Theme leader only',
+    breakFloatCap: 'Float cap (100M)',
+    breakSealAmount: 'Seal size (100M)',
+    breakCount: 'Board breaks',
+    breakFirstLimit: 'First seal',
+    breakLimitType: 'Board type',
+    breakBoards: 'Streak',
+    breakStrengthTitle: 'First-board strength',
+    breakStrengthSpeed: 'Speed',
+    breakStrengthHeat: 'Heat',
+    breakStrengthPosition: 'Position',
+    breakStrengthQuality: 'Quality',
+    breakStrengthEmpty: 'First-board strength is unavailable',
+    breakPositionTitle: 'Standing',
+    breakThemeRank: 'Theme standing',
+    breakConceptRank: 'Concept standing',
+    breakThemeFirst: 'Theme leader',
+    breakRankValue: 'No. {rank}',
+    breakMatchedConcept: 'Matched concept',
+    breakRawScore: 'raw {score}',
+    breakFactorTitle: 'Matched factors',
+    breakFactorEmpty: 'No factor breakdown',
+    breakTierTitle: 'Tier hits',
+    breakRawReasonsTitle: 'Evidence',
+    breakEmptyTitle: 'No space leader broke today',
+    breakEmptyDescription:
+      'Break 1-to-2 needs a 6+ board leader to fail promotion first. Nothing triggered today, which is normal — no need to force a trade.',
+    breakHintTitle: 'Note',
+    breakLoading: 'Rebuilding the space-leader break and first-board pool…',
     linkBoard: 'View board',
   },
 };
@@ -336,6 +468,25 @@ function formatYi(value: number | null | undefined): string {
 function formatInteger(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return '--';
   return String(Math.round(value));
+}
+
+/** `092500` (HHMMSS, as shipped by the limit-up pool) → `09:25:00`. */
+function formatLimitTime(value: string | null | undefined): string {
+  const raw = (value ?? '').trim();
+  if (!raw) return '--';
+  if (raw.includes(':')) return raw;
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length !== 6) return raw;
+  return `${digits.slice(0, 2)}:${digits.slice(2, 4)}:${digits.slice(4, 6)}`;
+}
+
+/** `20261204` / `2026-12-04` → `2026-12-04`. */
+function formatTradeDay(value: string | null | undefined): string {
+  const raw = (value ?? '').trim();
+  if (!raw) return '--';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length !== 8) return raw;
+  return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
 }
 
 /** A-share convention: red for up, green for down. */
@@ -705,10 +856,287 @@ const PickCard: React.FC<{ pick: StrategyPick; text: PageCopy }> = ({ pick, text
 };
 
 /* -------------------------------------------------------------------------- */
+/* Break 1-to-2 (断板一进二) presentational pieces                               */
+/* -------------------------------------------------------------------------- */
+
+const STRENGTH_PILLARS = [
+  { key: 'speed', label: 'breakStrengthSpeed' },
+  { key: 'heat', label: 'breakStrengthHeat' },
+  { key: 'position', label: 'breakStrengthPosition' },
+  { key: 'quality', label: 'breakStrengthQuality' },
+] as const;
+
+const BreakPickCard: React.FC<{ pick: BreakPick; text: PageCopy; shortLabel?: string }> = ({
+  pick,
+  text,
+  shortLabel,
+}) => {
+  const [open, setOpen] = useState(false);
+  const breakdown = pick.strength_breakdown;
+  const matched = pick.matched ?? [];
+  const tierHits = Object.entries(pick.tier_hits ?? {}).filter(([, value]) => (value ?? 0) > 0);
+  // `score` is the 0..100 display score; `sort_score` may exceed 100, so it is
+  // only surfaced as a plain hint and never rendered with a percent style.
+  const hasRawScore = Number.isFinite(pick.sort_score) && Math.round(pick.sort_score) !== Math.round(pick.score);
+  const themeStanding = pick.theme_rank === 1 ? text.breakThemeFirst : applyTemplate(text.breakRankValue, { rank: pick.theme_rank });
+  // Fall back to the cohort when the catalogue did not ship a short label.
+  const cohortLabel = shortLabel || (pick.cohort === 'd1_first' ? 'D1' : 'D0');
+
+  return (
+    <article
+      data-testid={`break-pick-card-${pick.code}`}
+      className="rounded-2xl border border-border/70 bg-card/80 p-4 shadow-soft-card"
+    >
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-elevated/70 font-mono text-xs font-semibold text-foreground">
+          {pick.rank}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <h3 className="text-base font-semibold text-foreground">{pick.name}</h3>
+            <span className="font-mono text-xs text-muted-text">{pick.code}</span>
+            {pick.cohort ? (
+            <Badge variant="info" data-testid={`break-pick-cohort-${pick.code}`}>
+              {cohortLabel}
+            </Badge>
+            ) : null}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary-text">
+            {pick.industry ? <span className="text-foreground">{pick.industry}</span> : null}
+            {pick.theme ? <span className="text-muted-text">题材 {pick.theme}</span> : null}
+            {pick.shape ? <Badge variant={pick.shape === '独苗' ? 'warning' : 'info'}>{pick.shape}</Badge> : null}
+            {pick.concept_heat ? <Badge variant="default">{pick.concept_heat}</Badge> : null}
+            {pick.board_speed_pattern ? <Badge variant="success">{pick.board_speed_pattern}</Badge> : null}
+          </div>
+        </div>
+        <div className="flex flex-col items-end gap-1">
+          <ScoreRing score={pick.score} label={text.score} />
+          {hasRawScore ? (
+            <Tooltip
+              content={applyTemplate(text.breakRawScore, { score: formatNumber(pick.sort_score, 1) })}
+            >
+              <span
+                data-testid={`break-pick-raw-score-${pick.code}`}
+                className="text-[10px] text-muted-text"
+              >
+                {applyTemplate(text.breakRawScore, { score: formatNumber(pick.sort_score, 1) })}
+              </span>
+            </Tooltip>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+        <StatCell label={text.price} value={formatNumber(pick.price)} />
+        <StatCell label={text.changeToday} value={formatPct(pick.change_pct)} tone={pctClass(pick.change_pct)} />
+        <StatCell label={text.turnover} value={formatPct(pick.turnover_rate)} />
+        <StatCell label={text.breakFloatCap} value={formatNumber(pick.float_cap_yi)} />
+        <StatCell label={text.breakSealAmount} value={formatNumber(pick.seal_amount_yi)} />
+        <StatCell label={text.breakCount} value={formatInteger(pick.break_count)} />
+      </div>
+
+      <div className="mt-3 rounded-xl border border-border/60 bg-elevated/30 p-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-text">{text.breakStrengthTitle}</span>
+          <span className="text-[11px] text-secondary-text">{pick.first_board_strength_label || '--'}</span>
+        </div>
+        {pick.first_board_strength == null ? (
+          <p className="mt-1.5 text-xs text-muted-text">{text.breakStrengthEmpty}</p>
+        ) : (
+          <>
+            <div className="mt-1 flex items-baseline gap-1.5">
+              <span className="font-mono text-2xl font-semibold text-foreground">
+                {formatNumber(pick.first_board_strength, 1)}
+              </span>
+              <span className="text-[11px] text-muted-text">/ 100</span>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {STRENGTH_PILLARS.map((pillar) => {
+                const raw = breakdown ? breakdown[pillar.key] : null;
+                const pct = raw == null ? null : clampScore(raw);
+                return (
+                  <div key={pillar.key}>
+                    <div className="flex items-baseline justify-between text-[10px] text-muted-text">
+                      <span>{text[pillar.label]}</span>
+                      <span className="font-mono">{raw == null ? '--' : Math.round(raw)}</span>
+                    </div>
+                    <div className="mt-1">
+                      <ProgressBar pct={pct} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="mt-3 rounded-xl border border-border/60 bg-surface/50 p-3">
+        <div className="text-[10px] font-medium uppercase tracking-wide text-muted-text">{text.breakPositionTitle}</div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-secondary-text">
+          <span>
+            {text.breakThemeRank}{' '}
+            <span className="font-medium text-foreground">{themeStanding}</span>
+          </span>
+          <span>
+            {text.breakConceptRank}{' '}
+            <span className="font-medium text-foreground">
+              {pick.concept_rank == null ? '--' : applyTemplate(text.breakRankValue, { rank: pick.concept_rank })}
+            </span>
+          </span>
+          <span>
+            {text.breakMatchedConcept}{' '}
+            <span className="font-medium text-foreground">{pick.matched_concept || '--'}</span>
+          </span>
+          <span>
+            {text.breakFirstLimit}{' '}
+            <span className="font-mono text-foreground">{formatLimitTime(pick.first_limit_time)}</span>
+          </span>
+          <span>
+            {text.breakLimitType} <span className="text-foreground">{pick.limit_up_type || '--'}</span>
+          </span>
+          <span>
+            {text.breakBoards} <span className="font-mono text-foreground">{formatInteger(pick.consecutive_boards)}</span>
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-3 rounded-xl border-l-4 border-cyan bg-cyan/5 px-3 py-2">
+        <div className="text-[10px] font-medium uppercase tracking-wide text-cyan">{text.explainTitle}</div>
+        <p className="mt-1 text-sm leading-6 text-foreground">{pick.explain || text.reasonsEmpty}</p>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        className="mt-3 inline-flex items-center gap-1 text-xs text-secondary-text transition-colors hover:text-foreground"
+      >
+        <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', open ? 'rotate-180' : '')} />
+        {open ? text.collapse : text.expand}
+      </button>
+
+      {open ? (
+        <div className="mt-2 space-y-3 rounded-xl border border-border/60 bg-surface/40 p-3">
+          <div>
+            <div className="text-[10px] font-medium uppercase tracking-wide text-muted-text">{text.breakFactorTitle}</div>
+            {matched.length === 0 ? (
+              <p className="mt-1 text-xs text-muted-text">{text.breakFactorEmpty}</p>
+            ) : (
+              <ul className="mt-1 space-y-1">
+                {matched.map((item, index) => (
+                  <li
+                    key={`${item.field}-${index}`}
+                    className="flex flex-wrap items-baseline gap-x-2 text-xs leading-5 text-secondary-text"
+                  >
+                    <span className="font-mono text-[10px] text-muted-text">{item.field}</span>
+                    <span className="text-foreground">{String(item.value ?? '--')}</span>
+                    <span className="text-[10px] text-muted-text">lift {formatNumber(item.lift, 2)}</span>
+                    <span className="font-mono text-[10px] text-cyan">+{formatNumber(item.points, 1)}</span>
+                    {item.tier ? <Badge variant="default">{item.tier}</Badge> : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <div className="text-[10px] font-medium uppercase tracking-wide text-muted-text">{text.breakTierTitle}</div>
+            {tierHits.length === 0 ? (
+              <p className="mt-1 text-xs text-muted-text">{text.reasonsEmpty}</p>
+            ) : (
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {tierHits.map(([tier, value]) => (
+                  <span
+                    key={tier}
+                    className="rounded-md border border-border/60 bg-elevated/50 px-2 py-0.5 font-mono text-[10px] text-secondary-text"
+                  >
+                    {tier} {value}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </article>
+  );
+};
+
+/**
+ * One-line market context for a break run: who broke, which day is the sample
+ * day, what the promotion rate was, and what the funnel reduced.
+ */
+const BreakContextBand: React.FC<{ run: BreakRunResponse; text: PageCopy }> = ({ run, text }) => {
+  const stats = run.stats;
+  const promotion =
+    run.promotion_1to2 == null
+      ? text.breakContextPromotionUnknown
+      : applyTemplate(text.breakContextPromotion, { pct: `${(run.promotion_1to2 * 100).toFixed(2)}%` });
+  const funnel = [
+    text.breakFunnelPool,
+    applyTemplate(text.breakFunnelFirstBoard, { count: stats?.first_board_count ?? 0 }),
+    applyTemplate(text.breakFunnelUniverse, { count: stats?.filtered_universe ?? 0 }),
+    applyTemplate(text.breakFunnelYizi, { count: stats?.filtered_yizi ?? 0 }),
+    applyTemplate(text.breakFunnelOverCap, { count: stats?.filtered_over_cap_pool ?? 0 }),
+    applyTemplate(text.breakFunnelNonFirst, { count: stats?.filtered_non_first ?? 0 }),
+    applyTemplate(text.breakFunnelCandidate, { count: stats?.total ?? 0 }),
+    applyTemplate(text.breakFunnelPassed, { count: stats?.passed ?? 0 }),
+  ];
+
+  return (
+    <div
+      data-testid="break-context-band"
+      className="space-y-2 rounded-2xl border border-cyan/25 bg-cyan/[0.04] px-4 py-3"
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary-text">
+        <span className="font-semibold text-foreground">{text.breakContextDragon}：</span>
+        <span className="text-foreground">{run.space_dragon_label || text.breakContextNoDragon}</span>
+        <span className="text-muted-text">·</span>
+        <span className="font-semibold text-foreground">{text.breakContextDragonTheme}：</span>
+        <span className="text-foreground">{run.dragon_theme || '--'}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary-text">
+        <span>
+          {applyTemplate(text.breakContextSample, {
+            asOf: formatTradeDay(run.as_of),
+            auctionDay: formatTradeDay(run.auction_day),
+          })}
+        </span>
+        <span className="text-muted-text">·</span>
+        <span>{promotion}</span>
+        <span className="text-muted-text">·</span>
+        <span>
+          {applyTemplate(text.breakContextCap, {
+            cap: run.cap_yi == null ? '--' : formatNumber(run.cap_yi, 0),
+          })}
+        </span>
+        <span className="text-muted-text">·</span>
+        <span>
+          {applyTemplate(text.breakContextCounts, {
+            passed: stats?.passed ?? 0,
+            total: stats?.total ?? 0,
+          })}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-text">
+        <span className="font-medium text-secondary-text">{text.breakFunnelTitle}：</span>
+        {funnel.map((step, index) => (
+          <span key={`${step}-${index}`} className="inline-flex items-center gap-1">
+            {index > 0 ? <span aria-hidden="true">→</span> : null}
+            <span>{step}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
 /* Page                                                                        */
 /* -------------------------------------------------------------------------- */
 
 type SortKey = 'score' | 'change_pct' | 'chg_5d' | 'inflow';
+type BreakSortKey = 'sort_score' | 'first_board_strength' | 'change_pct' | 'float_cap_asc';
 
 const StrategyCenterPage: React.FC = () => {
   const { language } = useUiLanguage();
@@ -721,17 +1149,20 @@ const StrategyCenterPage: React.FC = () => {
   const [overviewError, setOverviewError] = useState('');
 
   const [selectedId, setSelectedId] = useState('');
-  const [runs, setRuns] = useState<Record<string, StrategyRunResponse>>({});
+  const [runs, setRuns] = useState<Record<string, StrategyRunResponse | BreakRunResponse>>({});
   const [runLoading, setRunLoading] = useState(false);
   const [runError, setRunError] = useState('');
 
   const [sortKey, setSortKey] = useState<SortKey>('score');
   const [onlyDip, setOnlyDip] = useState(false);
   const [onlyBreakout, setOnlyBreakout] = useState(false);
+  const [breakSortKey, setBreakSortKey] = useState<BreakSortKey>('sort_score');
+  const [breakOnlySolo, setBreakOnlySolo] = useState(false);
+  const [breakOnlyThemeFirst, setBreakOnlyThemeFirst] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
 
   // Runs are cached per strategy so switching back and forth never refetches.
-  const runsRef = useRef<Record<string, StrategyRunResponse>>({});
+  const runsRef = useRef<Record<string, StrategyRunResponse | BreakRunResponse>>({});
   const catalogGeneration = useRef(0);
   const overviewGeneration = useRef(0);
   const runGeneration = useRef(0);
@@ -824,6 +1255,17 @@ const StrategyCenterPage: React.FC = () => {
   );
 
   const activeRun = selectedId ? runs[selectedId] ?? null : null;
+  // The two families share an endpoint but not a payload; narrow once here and
+  // let every downstream branch work with a fully typed value.
+  const breakRun = isBreakRun(activeRun) ? activeRun : null;
+  const isBreak = breakRun !== null;
+  const selectedIsBreak = (selectedMeta?.family ?? 'board') === 'break_1to2';
+  // The pick payload can degrade before the engine starts (e.g. the trade
+  // calendar is unavailable) and then omit every break-only field, so UI
+  // branching follows the selected strategy family, not just the payload.
+  const breakMode = selectedIsBreak || isBreak;
+  const breakPayloadMissing = selectedIsBreak && Boolean(activeRun) && !breakRun;
+  const boardRun = activeRun && !breakMode ? (activeRun as StrategyRunResponse) : null;
 
   const phaseTotal = useMemo(() => {
     const counts = overview?.board_phase_counts ?? {};
@@ -831,7 +1273,7 @@ const StrategyCenterPage: React.FC = () => {
   }, [overview]);
 
   const visiblePicks = useMemo(() => {
-    const picks = activeRun?.picks ?? [];
+    const picks = boardRun?.picks ?? [];
     const filtered = picks.filter((pick) => {
       if (!onlyDip && !onlyBreakout) return true;
       const dip = pick.best_entry === 'dip';
@@ -847,17 +1289,43 @@ const StrategyCenterPage: React.FC = () => {
     };
 
     return [...filtered].sort((left, right) => valueOf(right) - valueOf(left));
-  }, [activeRun, onlyDip, onlyBreakout, sortKey]);
+  }, [boardRun, onlyDip, onlyBreakout, sortKey]);
+
+  const visibleBreakPicks = useMemo(() => {
+    const picks = breakRun?.picks ?? [];
+    const filtered = picks.filter((pick) => {
+      if (breakOnlySolo && pick.shape !== '独苗') return false;
+      if (breakOnlyThemeFirst && pick.theme_rank !== 1) return false;
+      return true;
+    });
+
+    // Ascending for float cap (smaller is better), descending for the rest.
+    if (breakSortKey === 'float_cap_asc') {
+      return [...filtered].sort(
+        (left, right) => (left.float_cap_yi ?? Number.POSITIVE_INFINITY) - (right.float_cap_yi ?? Number.POSITIVE_INFINITY),
+      );
+    }
+    const valueOf = (pick: BreakPick): number => {
+      if (breakSortKey === 'first_board_strength') return pick.first_board_strength ?? Number.NEGATIVE_INFINITY;
+      if (breakSortKey === 'change_pct') return pick.change_pct ?? Number.NEGATIVE_INFINITY;
+      return pick.sort_score ?? pick.score ?? 0;
+    };
+    return [...filtered].sort((left, right) => valueOf(right) - valueOf(left));
+  }, [breakRun, breakOnlySolo, breakOnlyThemeFirst, breakSortKey]);
 
   const rejectedGroups = useMemo(() => {
-    const rejected = activeRun?.rejected ?? {};
-    return Object.entries(rejected)
-      .filter(([, group]) => group && group.count > 0)
-      .map(([key, group]) => ({
-        key,
-        count: group.count,
-        samples: (group.samples ?? []).slice(0, 5),
-      }));
+    const rejected = (activeRun?.rejected ?? {}) as Record<string, unknown>;
+    // Board runs ship `{ key: {count, samples} }`, break runs ship
+    // `{ key: [{code, name, score, reason}] }`; accept both.
+    return Object.entries(rejected).flatMap(([key, group]) => {
+      if (Array.isArray(group)) {
+        if (!group.length) return [];
+        return [{ key, count: group.length, samples: group.slice(0, 5) }];
+      }
+      const obj = group as { count?: number; samples?: unknown[] } | undefined;
+      if (!obj || !obj.count) return [];
+      return [{ key, count: obj.count, samples: (obj.samples ?? []).slice(0, 5) }];
+    }) as Array<{ key: string; count: number; samples: Array<{ code: string; name: string; reason?: string }> }>;
   }, [activeRun]);
 
   const rejectedTotal = useMemo(
@@ -867,16 +1335,26 @@ const StrategyCenterPage: React.FC = () => {
 
   const degradedMessages = useMemo(() => {
     const list = activeRun?.degraded ?? [];
-    return list.map((code) =>
-      text.degradedMap[code] ?? applyTemplate(text.degradedUnknown, { code }),
-    );
-  }, [activeRun, text]);
+    const auctionDay = formatTradeDay(breakRun?.auction_day);
+    // `no_break_signal` has its own empty state below, so repeating it in a
+    // warning banner would just say the same thing twice.
+    return list
+      .filter((code) => code !== 'no_break_signal')
+      .map((code) => applyTemplate(text.degradedMap[code] ?? text.degradedUnknown, { code, auction_day: auctionDay }));
+  }, [activeRun, breakRun, text]);
 
   const rejectedGroupLabel = (key: string): string => {
     if (key === 'chase') return text.rejectedGroupChase;
     if (key === 'avoid') return text.rejectedGroupAvoid;
+    if (key === 'below_min_score') return text.rejectedGroupBelowScore;
+    if (key === 'hard_gate') return text.rejectedGroupHardGate;
+    if (key === 'cap_excluded') return text.rejectedGroupCapExcluded;
     return text.rejectedGroupOther;
   };
+
+  // `no_break_signal` is a normal "nothing to hunt today" outcome, so it is
+  // rendered as a dedicated empty state instead of an error banner.
+  const breakNoSignal = Boolean(breakRun && (breakRun.degraded ?? []).includes('no_break_signal'));
 
   const renderMarket = () => {
     if (overviewLoading && !overview) {
@@ -967,26 +1445,39 @@ const StrategyCenterPage: React.FC = () => {
     }
 
     return (
-      <div className="space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {strategies.map((meta) => {
-            const Icon = resolveStrategyIcon(meta);
-            const count = overview?.all_strategies?.[meta.id]?.picks_count;
-            const active = meta.id === selectedId;
-            return (
-              <button
-                key={meta.id}
-                type="button"
-                data-testid={`strategy-card-${meta.id}`}
-                aria-pressed={active}
-                onClick={() => setSelectedId(meta.id)}
-                className={cn(
-                  'flex h-full flex-col rounded-2xl border p-4 text-left transition-all',
-                  active
-                    ? 'border-cyan/60 bg-cyan/5 shadow-soft-card'
-                    : 'border-border/70 bg-card/70 hover:border-accent hover:bg-hover',
-                )}
-              >
+      <div className="space-y-5">
+        {(['board', 'break_1to2'] as const).map((family) => {
+          const group = strategies.filter((meta) => (meta.family ?? 'board') === family);
+          if (!group.length) return null;
+          return (
+            <div key={family} className="space-y-2">
+              <div className="flex items-baseline gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  {family === 'board' ? text.familyBoard : text.familyBreak}
+                </h3>
+                <span className="text-xs text-muted-text">
+                  {family === 'board' ? text.familyBoardHint : text.familyBreakHint}
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                {group.map((meta) => {
+                  const Icon = resolveStrategyIcon(meta);
+                  const count = overview?.all_strategies?.[meta.id]?.picks_count;
+                  const active = meta.id === selectedId;
+                  return (
+                    <button
+                      key={meta.id}
+                      type="button"
+                      data-testid={`strategy-card-${meta.id}`}
+                      aria-pressed={active}
+                      onClick={() => setSelectedId(meta.id)}
+                      className={cn(
+                        'flex h-full flex-col rounded-2xl border p-4 text-left transition-all',
+                        active
+                          ? 'border-cyan/60 bg-cyan/5 shadow-soft-card'
+                          : 'border-border/70 bg-card/70 hover:border-accent hover:bg-hover',
+                      )}
+                    >
                 <div className="flex items-start justify-between gap-2">
                   <span
                     className={cn(
@@ -1004,7 +1495,17 @@ const StrategyCenterPage: React.FC = () => {
                         : text.picksCountZero}
                   </Badge>
                 </div>
-                <h3 className="mt-2 text-sm font-semibold text-foreground">{meta.name}</h3>
+                <h3 className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                  {meta.name}
+                  {meta.short_label ? (
+                    <span
+                      data-testid={`strategy-short-label-${meta.id}`}
+                      className="inline-flex items-center rounded-md border border-cyan/30 bg-cyan/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan"
+                    >
+                      {meta.short_label}
+                    </span>
+                  ) : null}
+                </h3>
                 <p className="mt-1 flex-1 text-xs leading-5 text-secondary-text">{meta.plain_summary}</p>
                 {meta.risk_note ? (
                   <p className="mt-2 flex items-start gap-1 text-[11px] leading-4 text-warning">
@@ -1014,8 +1515,11 @@ const StrategyCenterPage: React.FC = () => {
                 ) : null}
               </button>
             );
-          })}
-        </div>
+                })}
+              </div>
+            </div>
+          );
+        })}
 
         {selectedMeta ? (
           <div className="grid gap-2 rounded-2xl border border-border/70 bg-card/60 p-3 sm:grid-cols-2">
@@ -1033,6 +1537,135 @@ const StrategyCenterPage: React.FC = () => {
     );
   };
 
+  const renderBreakControls = () => (
+    <>
+      <label className="text-[11px] text-muted-text" htmlFor="break-strategy-sort">
+        {text.sortLabel}
+      </label>
+      <select
+        id="break-strategy-sort"
+        value={breakSortKey}
+        onChange={(event) => setBreakSortKey(event.target.value as BreakSortKey)}
+        className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground outline-none"
+      >
+        <option value="sort_score">{text.breakSortScore}</option>
+        <option value="first_board_strength">{text.breakSortStrength}</option>
+        <option value="change_pct">{text.breakSortChange}</option>
+        <option value="float_cap_asc">{text.breakSortCapAsc}</option>
+      </select>
+      <button
+        type="button"
+        aria-pressed={breakOnlySolo}
+        onClick={() => setBreakOnlySolo((prev) => !prev)}
+        className={cn(
+          'rounded-lg border px-2 py-1 text-xs transition-colors',
+          breakOnlySolo
+            ? 'border-cyan/50 bg-cyan/10 text-cyan'
+            : 'border-border bg-card text-secondary-text hover:text-foreground',
+        )}
+      >
+        {text.breakFilterSolo}
+      </button>
+      <button
+        type="button"
+        aria-pressed={breakOnlyThemeFirst}
+        onClick={() => setBreakOnlyThemeFirst((prev) => !prev)}
+        className={cn(
+          'rounded-lg border px-2 py-1 text-xs transition-colors',
+          breakOnlyThemeFirst
+            ? 'border-cyan/50 bg-cyan/10 text-cyan'
+            : 'border-border bg-card text-secondary-text hover:text-foreground',
+        )}
+      >
+        {text.breakFilterThemeFirst}
+      </button>
+      {breakOnlySolo || breakOnlyThemeFirst ? (
+        <button
+          type="button"
+          onClick={() => {
+            setBreakOnlySolo(false);
+            setBreakOnlyThemeFirst(false);
+          }}
+          className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-muted-text hover:text-foreground"
+        >
+          {text.filterReset}
+        </button>
+      ) : null}
+    </>
+  );
+
+  const renderBoardControls = () => (
+    <>
+      <label className="text-[11px] text-muted-text" htmlFor="strategy-sort">
+        {text.sortLabel}
+      </label>
+      <select
+        id="strategy-sort"
+        value={sortKey}
+        onChange={(event) => setSortKey(event.target.value as SortKey)}
+        className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground outline-none"
+      >
+        <option value="score">{text.sortScore}</option>
+        <option value="change_pct">{text.sortChange}</option>
+        <option value="chg_5d">{text.sortChg5d}</option>
+        <option value="inflow">{text.sortInflow}</option>
+      </select>
+      <button
+        type="button"
+        aria-pressed={onlyDip}
+        onClick={() => setOnlyDip((prev) => !prev)}
+        className={cn(
+          'rounded-lg border px-2 py-1 text-xs transition-colors',
+          onlyDip ? 'border-cyan/50 bg-cyan/10 text-cyan' : 'border-border bg-card text-secondary-text hover:text-foreground',
+        )}
+      >
+        {text.filterDip}
+      </button>
+      <button
+        type="button"
+        aria-pressed={onlyBreakout}
+        onClick={() => setOnlyBreakout((prev) => !prev)}
+        className={cn(
+          'rounded-lg border px-2 py-1 text-xs transition-colors',
+          onlyBreakout
+            ? 'border-cyan/50 bg-cyan/10 text-cyan'
+            : 'border-border bg-card text-secondary-text hover:text-foreground',
+        )}
+      >
+        {text.filterBreakout}
+      </button>
+      {onlyDip || onlyBreakout ? (
+        <button
+          type="button"
+          onClick={() => {
+            setOnlyDip(false);
+            setOnlyBreakout(false);
+          }}
+          className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-muted-text hover:text-foreground"
+        >
+          {text.filterReset}
+        </button>
+      ) : null}
+    </>
+  );
+
+  const renderStatsLine = () => {
+    if (breakMode) {
+      if (!breakRun) return '';
+      return applyTemplate(text.breakStatsScanned, {
+        firstBoards: breakRun.stats?.first_board_count ?? 0,
+        total: breakRun.stats?.total ?? 0,
+        passed: breakRun.stats?.passed ?? 0,
+      });
+    }
+    if (!boardRun) return '';
+    return applyTemplate(text.statsScanned, {
+      boards: boardRun.boards_scanned,
+      stocks: boardRun.stocks_scanned,
+      matched: boardRun.boards_matched,
+    });
+  };
+
   const renderResults = () => {
     if (!selectedId) return null;
 
@@ -1043,71 +1676,16 @@ const StrategyCenterPage: React.FC = () => {
           {activeRun ? (
             <Badge variant="default">{applyTemplate(text.resultsCount, { count: activeRun.picks.length })}</Badge>
           ) : null}
-          {activeRun ? (
-            <span className="text-[11px] text-muted-text">
-              {applyTemplate(text.statsScanned, {
-                boards: activeRun.boards_scanned,
-                stocks: activeRun.stocks_scanned,
-                matched: activeRun.boards_matched,
-              })}
-            </span>
-          ) : null}
+          {activeRun ? <span className="text-[11px] text-muted-text">{renderStatsLine()}</span> : null}
 
           {activeRun ? (
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
-              <label className="text-[11px] text-muted-text" htmlFor="strategy-sort">
-                {text.sortLabel}
-              </label>
-              <select
-                id="strategy-sort"
-                value={sortKey}
-                onChange={(event) => setSortKey(event.target.value as SortKey)}
-                className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground outline-none"
-              >
-                <option value="score">{text.sortScore}</option>
-                <option value="change_pct">{text.sortChange}</option>
-                <option value="chg_5d">{text.sortChg5d}</option>
-                <option value="inflow">{text.sortInflow}</option>
-              </select>
-              <button
-                type="button"
-                aria-pressed={onlyDip}
-                onClick={() => setOnlyDip((prev) => !prev)}
-                className={cn(
-                  'rounded-lg border px-2 py-1 text-xs transition-colors',
-                  onlyDip ? 'border-cyan/50 bg-cyan/10 text-cyan' : 'border-border bg-card text-secondary-text hover:text-foreground',
-                )}
-              >
-                {text.filterDip}
-              </button>
-              <button
-                type="button"
-                aria-pressed={onlyBreakout}
-                onClick={() => setOnlyBreakout((prev) => !prev)}
-                className={cn(
-                  'rounded-lg border px-2 py-1 text-xs transition-colors',
-                  onlyBreakout
-                    ? 'border-cyan/50 bg-cyan/10 text-cyan'
-                    : 'border-border bg-card text-secondary-text hover:text-foreground',
-                )}
-              >
-                {text.filterBreakout}
-              </button>
-              {onlyDip || onlyBreakout ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOnlyDip(false);
-                    setOnlyBreakout(false);
-                  }}
-                  className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-muted-text hover:text-foreground"
-                >
-                  {text.filterReset}
-                </button>
-              ) : null}
+              {breakMode ? renderBreakControls() : renderBoardControls()}
             </div>
           ) : null}
         </div>
+
+        {breakRun ? <BreakContextBand run={breakRun} text={text} /> : null}
 
         {runError ? (
           <InlineAlert
@@ -1132,7 +1710,7 @@ const StrategyCenterPage: React.FC = () => {
 
         {runLoading && !activeRun ? (
           <div className="space-y-3" data-testid="strategy-skeleton">
-            <p className="text-xs text-muted-text">{text.skeletonHint}</p>
+            <p className="text-xs text-muted-text">{isBreak ? text.breakLoading : text.skeletonHint}</p>
             {[0, 1].map((index) => (
               <div key={index} className="h-56 animate-pulse rounded-2xl border border-border/60 bg-card/60" />
             ))}
@@ -1140,16 +1718,54 @@ const StrategyCenterPage: React.FC = () => {
         ) : null}
 
         {activeRun && !runLoading ? (
-          visiblePicks.length === 0 ? (
+          breakNoSignal ? (
+            <div data-testid="break-no-signal">
+              <EmptyState
+                icon={<Snowflake className="h-6 w-6" />}
+                title={text.breakEmptyTitle}
+                description={text.breakEmptyDescription}
+              />
+              {breakRun?.hint ? (
+                <p data-testid="break-no-signal-hint" className="mt-2 text-xs leading-5 text-secondary-text">
+                  {breakRun.hint}
+                </p>
+              ) : null}
+            </div>
+          ) : breakMode ? (
+            breakPayloadMissing ? (
+              <div data-testid="strategy-empty">
+                <EmptyState
+                  icon={<Snowflake className="h-6 w-6" />}
+                  title={text.breakEmptyTitle}
+                  description={text.breakEmptyDescription}
+                />
+              </div>
+            ) : visibleBreakPicks.length === 0 ? (
+              <div data-testid="strategy-empty">
+                <EmptyState
+                  icon={<Target className="h-6 w-6" />}
+                  title={breakRun && breakRun.picks.length === 0 ? text.emptyTitle : text.filteredEmpty}
+                  description={breakRun && breakRun.picks.length === 0 ? text.emptyDescription : undefined}
+                />
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {visibleBreakPicks.map((pick) => (
+                  <BreakPickCard
+                    key={`${pick.code}-${pick.rank}`}
+                    pick={pick}
+                    text={text}
+                    shortLabel={breakRun?.strategy?.short_label}
+                  />
+                ))}
+              </div>
+            )
+          ) : visiblePicks.length === 0 ? (
             <div data-testid="strategy-empty">
               <EmptyState
                 icon={<Target className="h-6 w-6" />}
-                title={activeRun.picks.length === 0 ? text.emptyTitle : text.filteredEmpty}
-                description={
-                  activeRun.picks.length === 0
-                    ? text.emptyDescription
-                    : undefined
-                }
+                title={boardRun && boardRun.picks.length === 0 ? text.emptyTitle : text.filteredEmpty}
+                description={boardRun && boardRun.picks.length === 0 ? text.emptyDescription : undefined}
               />
             </div>
           ) : (

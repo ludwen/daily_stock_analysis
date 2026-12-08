@@ -1,0 +1,787 @@
+{
+  "d0_first": {
+    "cap_yi": 60,
+    "cohort": "d0_first",
+    "baseline_dragon_rate": 0.022,
+    "hard_gates": [
+      "promoted_next_day"
+    ],
+    "hard_gate_note": "竞价阶段确认：次日晋级二板为龙种必要条件（复盘阶段不筛）",
+    "feature_weights": [
+      {
+        "id": "promote",
+        "field": "promoted_1to2",
+        "value": true,
+        "lift": 9.645,
+        "tier": "hard_gate",
+        "points": 0,
+        "dragon_rate": 0.2119,
+        "count": 151,
+        "stable": true
+      },
+      {
+        "id": "lift_limit_up_type",
+        "field": "limit_up_type",
+        "value": "一字板",
+        "lift": 7.585,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.1667,
+        "count": 24,
+        "stable": true
+      },
+      {
+        "id": "lift_concept_chg_bucket",
+        "field": "concept_chg_bucket",
+        "value": "概念板块强势(≥2%)",
+        "lift": 2.592,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.057,
+        "count": 158,
+        "stable": true
+      },
+      {
+        "id": "lift_limit_up_type",
+        "field": "limit_up_type",
+        "value": "换手板",
+        "lift": 2.242,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0493,
+        "count": 751,
+        "stable": true
+      },
+      {
+        "id": "early_seal",
+        "field": "fbt_bucket",
+        "value": "竞价封板(≤9:30)",
+        "lift": 2.231,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.049,
+        "count": 102,
+        "stable": true
+      },
+      {
+        "id": "lift_concept_chg_bucket",
+        "field": "concept_chg_bucket",
+        "value": "概念板块下跌",
+        "lift": 2.147,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0472,
+        "count": 212,
+        "stable": true
+      },
+      {
+        "id": "lift_concept_chg_bucket",
+        "field": "concept_chg_bucket",
+        "value": "概念板块微涨(0-2%)",
+        "lift": 2.11,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0464,
+        "count": 302,
+        "stable": true
+      },
+      {
+        "id": "lift_hs_bucket",
+        "field": "hs_bucket",
+        "value": "换手<3%",
+        "lift": 1.569,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0345,
+        "count": 203,
+        "stable": true
+      },
+      {
+        "id": "low_open",
+        "field": "zbc_bucket",
+        "value": "开板1次",
+        "lift": 1.468,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0323,
+        "count": 310,
+        "stable": true
+      },
+      {
+        "id": "lift_hs_bucket",
+        "field": "hs_bucket",
+        "value": "换手7-15%",
+        "lift": 1.367,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.03,
+        "count": 666,
+        "stable": true
+      },
+      {
+        "id": "lift_amount_ratio_bucket",
+        "field": "amount_ratio_bucket",
+        "value": "成交额比5-15%",
+        "lift": 1.218,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0268,
+        "count": 934,
+        "stable": true
+      },
+      {
+        "id": "lift_fbt_bucket",
+        "field": "fbt_bucket",
+        "value": "午后封板",
+        "lift": 1.194,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0262,
+        "count": 572,
+        "stable": true
+      },
+      {
+        "id": "lift_theme_rank_is_first",
+        "field": "theme_rank_is_first",
+        "value": "False",
+        "lift": 1.124,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0247,
+        "count": 162,
+        "stable": true
+      },
+      {
+        "id": "concept_hot",
+        "field": "concept_heat",
+        "value": "概念热(≥2涨停)",
+        "lift": 1.101,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0242,
+        "count": 1282,
+        "stable": true
+      },
+      {
+        "id": "solo",
+        "field": "shape",
+        "value": "独苗",
+        "lift": 1.086,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0239,
+        "count": 1550,
+        "stable": true
+      },
+      {
+        "id": "cap_mid",
+        "field": "cap_bucket",
+        "value": "市值25-50亿",
+        "lift": 1.086,
+        "tier": "cap",
+        "points": 8,
+        "dragon_rate": 0.0239,
+        "count": 1090,
+        "stable": true
+      },
+      {
+        "id": "concept_rank1",
+        "field": "concept_rank_is_first",
+        "value": true,
+        "lift": 1.057,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0232,
+        "count": 732,
+        "stable": true
+      },
+      {
+        "id": "lift_dragon_theme_link",
+        "field": "dragon_theme_link",
+        "value": "题材无关",
+        "lift": 1.002,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.022,
+        "count": 1863,
+        "stable": true
+      },
+      {
+        "id": "theme_rank1",
+        "field": "theme_rank_is_first",
+        "value": true,
+        "lift": 0.988,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0217,
+        "count": 1704,
+        "stable": true
+      },
+      {
+        "id": "lift_concept_rank_is_first",
+        "field": "concept_rank_is_first",
+        "value": "False",
+        "lift": 0.963,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0212,
+        "count": 1134,
+        "stable": true
+      },
+      {
+        "id": "low_open",
+        "field": "zbc_bucket",
+        "value": "零开板",
+        "lift": 0.938,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0206,
+        "count": 1262,
+        "stable": true
+      },
+      {
+        "id": "early_seal",
+        "field": "fbt_bucket",
+        "value": "早盘封板(≤10:30)",
+        "lift": 0.802,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0176,
+        "count": 1192,
+        "stable": true
+      }
+    ],
+    "hypothesis": {
+      "dragon_promote_rate": 0.7805,
+      "dragon_promote_count": 32,
+      "dragon_total": 41,
+      "checks": [
+        {
+          "id": "promote",
+          "group": "硬门槛",
+          "label": "次日换手晋级二板",
+          "field": "promoted_1to2",
+          "values": [
+            true
+          ],
+          "min_lift": 1.2,
+          "sample_count": 151,
+          "dragon_count": 32,
+          "dragon_rate": 0.2119,
+          "lift": 9.645,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "solo",
+          "group": "卡位",
+          "label": "独苗",
+          "field": "shape",
+          "values": [
+            "独苗"
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1550,
+          "dragon_count": 37,
+          "dragon_rate": 0.0239,
+          "lift": 1.086,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "concept_hot",
+          "group": "卡位",
+          "label": "概念热(≥2涨停)",
+          "field": "concept_heat",
+          "values": [
+            "概念热(≥2涨停)"
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1282,
+          "dragon_count": 31,
+          "dragon_rate": 0.0242,
+          "lift": 1.101,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "theme_rank1",
+          "group": "卡位",
+          "label": "题材身位第一",
+          "field": "theme_rank_is_first",
+          "values": [
+            true
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1704,
+          "dragon_count": 37,
+          "dragon_rate": 0.0217,
+          "lift": 0.988,
+          "stable": true,
+          "passes": false
+        },
+        {
+          "id": "concept_rank1",
+          "group": "卡位",
+          "label": "概念身位第一",
+          "field": "concept_rank_is_first",
+          "values": [
+            true
+          ],
+          "min_lift": 1.0,
+          "sample_count": 732,
+          "dragon_count": 17,
+          "dragon_rate": 0.0232,
+          "lift": 1.057,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "early_seal",
+          "group": "品相",
+          "label": "竞价/早盘封板",
+          "field": "fbt_bucket",
+          "values": [
+            "竞价封板(≤9:30)",
+            "早盘封板(≤10:30)"
+          ],
+          "min_lift": 1.0,
+          "aggregate": "sum_bins",
+          "sample_count": 1294,
+          "dragon_count": 26,
+          "dragon_rate": 0.0201,
+          "lift": 0.915,
+          "stable": true,
+          "passes": false
+        },
+        {
+          "id": "low_open",
+          "group": "品相",
+          "label": "零开板或开板1次",
+          "field": "zbc_bucket",
+          "values": [
+            "零开板",
+            "开板1次"
+          ],
+          "min_lift": 1.0,
+          "aggregate": "sum_bins",
+          "sample_count": 1572,
+          "dragon_count": 36,
+          "dragon_rate": 0.0229,
+          "lift": 1.043,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "cap_mid",
+          "group": "市值",
+          "label": "25-50亿",
+          "field": "cap_bucket",
+          "values": [
+            "市值25-50亿"
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1090,
+          "dragon_count": 26,
+          "dragon_rate": 0.0239,
+          "lift": 1.086,
+          "stable": true,
+          "passes": true
+        }
+      ],
+      "pass_count": 6,
+      "same_day_promote_avg_lift": 6.625
+    },
+    "min_score": 55,
+    "max_candidates": 12,
+    "promotion_min": 0.08,
+    "cap_max_yuan": 6000000000.0
+  },
+  "d1_first": {
+    "cap_yi": 60,
+    "cohort": "d1_first",
+    "baseline_dragon_rate": 0.0237,
+    "hard_gates": [
+      "promoted_next_day"
+    ],
+    "hard_gate_note": "竞价阶段确认：次日晋级二板为龙种必要条件（复盘阶段不筛）",
+    "feature_weights": [
+      {
+        "id": "lift_limit_up_type",
+        "field": "limit_up_type",
+        "value": "一字板",
+        "lift": 14.663,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.3478,
+        "count": 23,
+        "stable": true
+      },
+      {
+        "id": "promote",
+        "field": "promoted_1to2",
+        "value": true,
+        "lift": 9.666,
+        "tier": "hard_gate",
+        "points": 0,
+        "dragon_rate": 0.2293,
+        "count": 157,
+        "stable": true
+      },
+      {
+        "id": "early_seal",
+        "field": "fbt_bucket",
+        "value": "竞价封板(≤9:30)",
+        "lift": 4.485,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.1064,
+        "count": 94,
+        "stable": true
+      },
+      {
+        "id": "lift_concept_chg_bucket",
+        "field": "concept_chg_bucket",
+        "value": "概念板块微涨(0-2%)",
+        "lift": 2.783,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.066,
+        "count": 303,
+        "stable": true
+      },
+      {
+        "id": "lift_hs_bucket",
+        "field": "hs_bucket",
+        "value": "换手<3%",
+        "lift": 2.754,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0653,
+        "count": 199,
+        "stable": true
+      },
+      {
+        "id": "lift_concept_chg_bucket",
+        "field": "concept_chg_bucket",
+        "value": "概念板块强势(≥2%)",
+        "lift": 2.383,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0565,
+        "count": 230,
+        "stable": true
+      },
+      {
+        "id": "lift_limit_up_type",
+        "field": "limit_up_type",
+        "value": "换手板",
+        "lift": 1.895,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0449,
+        "count": 801,
+        "stable": true
+      },
+      {
+        "id": "concept_rank1",
+        "field": "concept_rank_is_first",
+        "value": true,
+        "lift": 1.48,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0351,
+        "count": 769,
+        "stable": true
+      },
+      {
+        "id": "lift_zbc_bucket",
+        "field": "zbc_bucket",
+        "value": "开板≥2次",
+        "lift": 1.355,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0321,
+        "count": 280,
+        "stable": true
+      },
+      {
+        "id": "cap_mid",
+        "field": "cap_bucket",
+        "value": "市值25-50亿",
+        "lift": 1.27,
+        "tier": "cap",
+        "points": 8,
+        "dragon_rate": 0.0301,
+        "count": 1129,
+        "stable": true
+      },
+      {
+        "id": "lift_amount_ratio_bucket",
+        "field": "amount_ratio_bucket",
+        "value": "成交额比<5%",
+        "lift": 1.176,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0279,
+        "count": 717,
+        "stable": true
+      },
+      {
+        "id": "solo",
+        "field": "shape",
+        "value": "独苗",
+        "lift": 1.148,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0272,
+        "count": 1542,
+        "stable": true
+      },
+      {
+        "id": "concept_hot",
+        "field": "concept_heat",
+        "value": "概念热(≥2涨停)",
+        "lift": 1.104,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0262,
+        "count": 1298,
+        "stable": true
+      },
+      {
+        "id": "theme_rank1",
+        "field": "theme_rank_is_first",
+        "value": true,
+        "lift": 1.088,
+        "tier": "card",
+        "points": 12,
+        "dragon_rate": 0.0258,
+        "count": 1705,
+        "stable": true
+      },
+      {
+        "id": "lift_hs_bucket",
+        "field": "hs_bucket",
+        "value": "换手>15%",
+        "lift": 1.076,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0255,
+        "count": 235,
+        "stable": true
+      },
+      {
+        "id": "lift_amount_ratio_bucket",
+        "field": "amount_ratio_bucket",
+        "value": "成交额比>15%",
+        "lift": 1.076,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0255,
+        "count": 235,
+        "stable": true
+      },
+      {
+        "id": "lift_concept_chg_bucket",
+        "field": "concept_chg_bucket",
+        "value": "概念板块下跌",
+        "lift": 1.059,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0251,
+        "count": 199,
+        "stable": true
+      },
+      {
+        "id": "lift_dragon_theme_link",
+        "field": "dragon_theme_link",
+        "value": "题材无关",
+        "lift": 1.005,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0238,
+        "count": 1887,
+        "stable": true
+      },
+      {
+        "id": "low_open",
+        "field": "zbc_bucket",
+        "value": "开板1次",
+        "lift": 0.998,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0237,
+        "count": 338,
+        "stable": true
+      },
+      {
+        "id": "low_open",
+        "field": "zbc_bucket",
+        "value": "零开板",
+        "lift": 0.923,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0219,
+        "count": 1279,
+        "stable": true
+      },
+      {
+        "id": "early_seal",
+        "field": "fbt_bucket",
+        "value": "早盘封板(≤10:30)",
+        "lift": 0.81,
+        "tier": "quality",
+        "points": 5,
+        "dragon_rate": 0.0192,
+        "count": 1249,
+        "stable": true
+      }
+    ],
+    "hypothesis": {
+      "dragon_promote_rate": 0.8,
+      "dragon_promote_count": 36,
+      "dragon_total": 45,
+      "checks": [
+        {
+          "id": "promote",
+          "group": "硬门槛",
+          "label": "次日换手晋级二板",
+          "field": "promoted_1to2",
+          "values": [
+            true
+          ],
+          "min_lift": 1.2,
+          "sample_count": 157,
+          "dragon_count": 36,
+          "dragon_rate": 0.2293,
+          "lift": 9.666,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "solo",
+          "group": "卡位",
+          "label": "独苗",
+          "field": "shape",
+          "values": [
+            "独苗"
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1542,
+          "dragon_count": 42,
+          "dragon_rate": 0.0272,
+          "lift": 1.148,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "concept_hot",
+          "group": "卡位",
+          "label": "概念热(≥2涨停)",
+          "field": "concept_heat",
+          "values": [
+            "概念热(≥2涨停)"
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1298,
+          "dragon_count": 34,
+          "dragon_rate": 0.0262,
+          "lift": 1.104,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "theme_rank1",
+          "group": "卡位",
+          "label": "题材身位第一",
+          "field": "theme_rank_is_first",
+          "values": [
+            true
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1705,
+          "dragon_count": 44,
+          "dragon_rate": 0.0258,
+          "lift": 1.088,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "concept_rank1",
+          "group": "卡位",
+          "label": "概念身位第一",
+          "field": "concept_rank_is_first",
+          "values": [
+            true
+          ],
+          "min_lift": 1.0,
+          "sample_count": 769,
+          "dragon_count": 27,
+          "dragon_rate": 0.0351,
+          "lift": 1.48,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "early_seal",
+          "group": "品相",
+          "label": "竞价/早盘封板",
+          "field": "fbt_bucket",
+          "values": [
+            "竞价封板(≤9:30)",
+            "早盘封板(≤10:30)"
+          ],
+          "min_lift": 1.0,
+          "aggregate": "sum_bins",
+          "sample_count": 1343,
+          "dragon_count": 34,
+          "dragon_rate": 0.0253,
+          "lift": 1.067,
+          "stable": true,
+          "passes": true
+        },
+        {
+          "id": "low_open",
+          "group": "品相",
+          "label": "零开板或开板1次",
+          "field": "zbc_bucket",
+          "values": [
+            "零开板",
+            "开板1次"
+          ],
+          "min_lift": 1.0,
+          "aggregate": "sum_bins",
+          "sample_count": 1617,
+          "dragon_count": 36,
+          "dragon_rate": 0.0223,
+          "lift": 0.939,
+          "stable": true,
+          "passes": false
+        },
+        {
+          "id": "cap_mid",
+          "group": "市值",
+          "label": "25-50亿",
+          "field": "cap_bucket",
+          "values": [
+            "市值25-50亿"
+          ],
+          "min_lift": 1.0,
+          "sample_count": 1129,
+          "dragon_count": 34,
+          "dragon_rate": 0.0301,
+          "lift": 1.27,
+          "stable": true,
+          "passes": true
+        }
+      ],
+      "pass_count": 7,
+      "same_day_promote_avg_lift": 5.791
+    },
+    "min_score": 55,
+    "max_candidates": 12,
+    "promotion_min": 0.08,
+    "cap_max_yuan": 6000000000.0
+  }
+}

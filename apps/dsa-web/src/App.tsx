@@ -31,6 +31,7 @@ const TokenUsagePage = lazy(() => import('./pages/TokenUsagePage'));
 const StockScreeningPage = lazy(() => import('./pages/StockScreeningPage'));
 const DataCenterPage = lazy(() => import('./pages/DataCenterPage'));
 const IndustryPage = lazy(() => import('./pages/IndustryPage'));
+const LadderPage = lazy(() => import('./pages/LadderPage'));
 const StrategyCenterPage = lazy(() => import('./pages/StrategyCenterPage'));
 
 const AppContent: React.FC = () => {
@@ -96,6 +97,7 @@ const routeChildren = [
   { path: '/decision-signals', element: <DecisionSignalsPage /> },
   { path: '/screening', element: <StockScreeningPage /> },
   { path: '/industry', element: <IndustryPage /> },
+  { path: '/ladder', element: <LadderPage /> },
   { path: '/strategy', element: <StrategyCenterPage /> },
   { path: '/data', element: <DataCenterPage /> },
   { path: '/backtest', element: <BacktestPage /> },

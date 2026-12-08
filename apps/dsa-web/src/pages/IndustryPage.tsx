@@ -824,7 +824,7 @@ const BoardQuotesPanel: React.FC<BoardQuotesPanelProps> = ({ quotes, loading, te
         type="button"
         onClick={() => handleSort(key)}
         data-testid={`sort-${key}`}
-        title={sortKey === key ? `${label}${sortIndicator(key)}` : label}
+        aria-label={sortKey === key ? `${label}${sortIndicator(key)}` : label}
         className={`inline-flex items-center gap-0.5 text-xs hover:text-foreground ${
           sortKey === key ? 'text-foreground' : 'text-secondary-text'
         }`}
@@ -860,7 +860,7 @@ const BoardQuotesPanel: React.FC<BoardQuotesPanelProps> = ({ quotes, loading, te
                 type="button"
                 onClick={() => handleSort('bk_code')}
                 data-testid="sort-bk_code"
-                title={text.bkCode}
+                aria-label={text.bkCode}
                 className={`font-mono text-[10px] hover:text-foreground ${
                   sortKey === 'bk_code' ? 'text-foreground' : 'text-muted-text'
                 }`}
@@ -1291,7 +1291,7 @@ const BoardQuotesPanel: React.FC<BoardQuotesPanelProps> = ({ quotes, loading, te
                   <tr
                     data-testid="board-row"
                     onClick={() => toggleRow(row)}
-                    title={text.expandHint}
+                    aria-label={text.expandHint}
                     className={`cursor-pointer border-b border-border/50 transition-colors hover:bg-[var(--nav-hover-bg)] ${
                       expanded ? 'bg-[var(--nav-hover-bg)]' : ''
                     }`}
@@ -1640,7 +1640,7 @@ const IndustryPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      title={text.viewConstituents}
+                      aria-label={text.viewConstituents}
                       onClick={() => void selectNode({ name: node.name, code: node.name, level: 'l1' })}
                       className="shrink-0 rounded px-1.5 py-1 text-[10px] text-muted-text hover:bg-[var(--nav-hover-bg)] hover:text-foreground"
                     >

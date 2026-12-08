@@ -54,10 +54,11 @@ STOCK_HISTORY_DAYS = 60
 # history on the request path. The rest keep today's snapshot and report
 # ``metrics_available=false`` per row instead of holding the page for hundreds
 # of upstream calls. The background warmer fills the remaining boards.
-# Hard ceiling for the aggregated fallback. A full-market aggregation is ~15
-# rate-limited fragments (~85s measured), so this only bounds the *background*
-# computation; the request path serves a cached snapshot instead.
-AGGREGATED_DEADLINE_SEC = 120.0
+# Request-side ceiling for the aggregated fallback. A full-market scan needs
+# ~100s (15 rate-limited fragments), which is far too long to hold a page open.
+# Past this budget the request returns the local snapshot list immediately and
+# the scan continues in the background, so the next load hits the cache.
+AGGREGATED_DEADLINE_SEC = 25.0
 # How long an aggregated snapshot is reused. Aggregation is a full-market scan,
 # so without this the Eastmoney-down fallback would pay ~85s on every page load.
 AGGREGATED_CACHE_SEC = 600.0
@@ -715,7 +716,12 @@ def _raw_board_quotes(board_type: str, *, force_refresh: bool = False) -> Dict[s
             "as_of": "",
             "note": "东财不可用，已用成分股等权聚合；口径与东财板块指数存在差异",
         }
-    _write_aggregate_cache(board_type, aggregated)
+
+    # The scan ran past its request-side budget. Let it finish in the background
+    # so the *next* load hits the cache, instead of throwing the work away and
+    # paying the full cost again. The current request degrades to the local
+    # snapshot list below.
+    _refresh_aggregate_in_background(board_type)
 
     error = getattr(result, "error", "") if result is not None else ""
     # Last resort: a board list from the local Shenwan snapshot. It carries no
@@ -1168,10 +1174,21 @@ def _aggregate_shenwan_boards(board_type: str) -> List[Dict[str, Any]]:
 @router.get(
     "/strategy/list",
     summary="策略清单",
-    description="返回策略中心的四套板块策略元数据（判据、适合场景与风险提示）。",
+    description=(
+        "返回策略中心全部策略元数据：四套板块策略（family=board）与两套断板一进二策略"
+        "（family=break_1to2，只保留流通市值 60 亿以下的标的）。前端按 family 分组展示。"
+    ),
 )
 def get_strategy_list() -> Dict[str, Any]:
-    return {"strategies": bs.list_strategies()}
+    board_items = [{**item, "family": "board"} for item in bs.list_strategies()]
+    break_items: List[Dict[str, Any]] = []
+    try:
+        from api.v1.endpoints import break_strategy_glue as break_glue
+
+        break_items = break_glue.list_break_strategies()
+    except Exception as exc:  # noqa: BLE001 - a broken family must not hide the rest
+        logger.warning("break strategy catalogue unavailable: %s", exc)
+    return {"strategies": [*board_items, *break_items]}
 
 
 @router.get(
@@ -1187,7 +1204,18 @@ def run_strategy_endpoint(
     strategy_id: str = Query(..., description="策略 ID，见 /strategy/list"),
     limit: int = Query(bs.DEFAULT_LIMIT, ge=1, le=20, description="返回的候选股数量"),
     board_type: str = Query("industry", pattern="^(industry|concept)$", description="板块类型"),
+    trade_date: str = Query("", description="断板策略专用：交易日 YYYYMMDD，留空表示最近一个交易日"),
+    use_popularity: bool = Query(False, description="断板策略专用：是否叠加东财人气加分（仅竞价模拟用）"),
 ) -> Dict[str, Any]:
+    break_ids = _break_strategy_ids()
+    if strategy_id in break_ids:
+        return _run_break_strategy(
+            strategy_id,
+            limit=limit,
+            trade_date=trade_date,
+            use_popularity=use_popularity,
+        )
+
     if strategy_id not in bs.STRATEGIES:
         raise HTTPException(
             status_code=404,
@@ -1227,7 +1255,7 @@ def run_strategy_endpoint(
         _merge_degraded(result, [DEGRADED_BOARD_QUOTE_PARTIAL])
         result["boards_without_quotes"] = skipped[:20]
     _report_unresolved(result, context["unresolved"])
-    _write_strategy_run_cache(strategy_id, board_type, limit, result)
+    _write_strategy_run_cache(strategy_id, board_type, limit, "", result)
     return result
 
 
@@ -1248,16 +1276,52 @@ def _prefetch_board_cap() -> int:
     return max(PREFETCH_BOARD_MIN, min(PREFETCH_BOARD_MAX, needed * 2))
 
 
-def _strategy_run_cache_key(strategy_id: str, board_type: str, limit: int):
-    """Cache key for one strategy run on the current trade date.
+def _break_strategy_ids() -> set:
+    """Ids handled by the break-1to2 engine rather than the board engine."""
+    try:
+        from src.services import break_1to2 as break_engine
+
+        return set(break_engine.STRATEGY_IDS)
+    except Exception as exc:  # noqa: BLE001 - fall back to board strategies only
+        logger.warning("break strategy ids unavailable: %s", exc)
+        return set()
+
+
+def _run_break_strategy(
+    strategy_id: str,
+    *,
+    limit: int,
+    trade_date: str = "",
+    use_popularity: bool = False,
+) -> Dict[str, Any]:
+    """Delegate to the break-1to2 engine; it owns pool resolution and scoring."""
+    from api.v1.endpoints import break_strategy_glue as break_glue
+
+    cached = _read_strategy_run_cache(strategy_id, "break", limit, trade_date)
+    if cached is not None:
+        return cached
+    outcome = break_glue.run_break_strategy(
+        strategy_id,
+        trade_date=trade_date,
+        use_popularity=use_popularity,
+        limit=limit,
+    )
+    _write_strategy_run_cache(strategy_id, "break", limit, trade_date, outcome)
+    return outcome
+
+
+def _strategy_run_cache_key(strategy_id: str, board_type: str, limit: int, trade_date: str = ""):
+    """Cache key for one strategy run, scoped by the requested trade date.
 
     A run resolves member quotes for hundreds of symbols, so recomputing it on
-    every tab switch costs tens of seconds. Keying by trade date keeps the cache
-    honest: a new session misses, and intraday data is never reused across days.
+    every tab switch costs tens of seconds. The trade date is part of the key so
+    a historical replay never reuses today's result: board strategies pass an
+    empty date and fall back to the latest settled session.
     """
     from src.data_service.contracts import DataKey, DataType
 
-    as_of = _current_trade_date()
+    requested = str(trade_date or "").strip().replace("-", "").replace("/", "")
+    as_of = requested if len(requested) == 8 and requested.isdigit() else _current_trade_date()
     return DataKey.build(
         DataType.SECTOR_QUOTE_EM,
         "STRATEGY_RUN",
@@ -1275,11 +1339,17 @@ def _current_trade_date() -> str:
         return ""
 
 
-def _read_strategy_run_cache(strategy_id: str, board_type: str, limit: int) -> Optional[Dict[str, Any]]:
+def _read_strategy_run_cache(
+    strategy_id: str,
+    board_type: str,
+    limit: int,
+    trade_date: str = "",
+) -> Optional[Dict[str, Any]]:
     from src.data_service.cache import DataCache
 
     try:
-        entry = DataCache.get_instance().get(_strategy_run_cache_key(strategy_id, board_type, limit))
+        key = _strategy_run_cache_key(strategy_id, board_type, limit, trade_date)
+        entry = DataCache.get_instance().get(key)
     except Exception as exc:  # noqa: BLE001 - a cache miss must never fail a run
         logger.debug("strategy run cache read skipped: %s", exc)
         return None
@@ -1292,6 +1362,7 @@ def _write_strategy_run_cache(
     strategy_id: str,
     board_type: str,
     limit: int,
+    trade_date: str,
     result: Dict[str, Any],
 ) -> None:
     from src.data_service.cache import DataCache
@@ -1302,7 +1373,7 @@ def _write_strategy_run_cache(
         return
     try:
         DataCache.get_instance().set(
-            _strategy_run_cache_key(strategy_id, board_type, limit),
+            _strategy_run_cache_key(strategy_id, board_type, limit, trade_date),
             result,
             source="strategy_center",
             ttl_seconds=STRATEGY_RUN_CACHE_SEC,

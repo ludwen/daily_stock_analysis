@@ -494,7 +494,15 @@ class TestStrategyApi:
         response = client.get("/api/v1/industry/strategy/list")
         assert response.status_code == 200
         payload = response.json()
-        assert [item["id"] for item in payload["strategies"]] == list(bs.STRATEGY_IDS)
+        ids = [item["id"] for item in payload["strategies"]]
+        # The board strategies must all be present and keep their order.
+        assert ids[: len(bs.STRATEGY_IDS)] == list(bs.STRATEGY_IDS)
+        # The list now also carries the break-1to2 family, tagged so the UI can
+        # group them without hardcoding ids.
+        families = {item.get("family") for item in payload["strategies"]}
+        assert "board" in families
+        break_ids = [item["id"] for item in payload["strategies"] if item.get("family") == "break_1to2"]
+        assert break_ids == ["break_1to2_d0", "break_1to2_d1"]
 
     def test_strategy_run(self, api):
         client, prefetches = api

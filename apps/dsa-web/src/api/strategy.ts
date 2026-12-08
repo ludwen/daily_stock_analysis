@@ -15,6 +15,18 @@ export interface StrategyMeta {
   stock_gate: string;
   risk_note: string;
   icon: string;
+  /**
+   * Strategy family. `board` = sector-anchored strategies, `break_1to2` =
+   * limit-up break strategies ported from the profile knowledge pack. The UI
+   * groups by this instead of hardcoding ids.
+   */
+  family?: 'board' | 'break_1to2';
+  /** Market-cap variant in 亿元, only present for `break_1to2`. */
+  cap_yi?: number;
+  /** Short badge shown next to the name, e.g. `D0` / `D1` (break_1to2 only). */
+  short_label?: string;
+  /** Candidate cohort the strategy scores, e.g. `d0_first` (break_1to2 only). */
+  cohort?: string;
 }
 
 export interface StrategyListResponse {
@@ -99,6 +111,120 @@ export interface StrategyBoardRow {
   phase_label: string;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Break 1-to-2 (断板一进二) contracts                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The break strategies share the `StrategyMeta` catalogue but return a payload
+ * with a completely different shape: no board scan, no trend block, and the
+ * `rejected` field is a map of lists instead of a map of `{count, samples}`.
+ * Keeping a separate type keeps both contracts honest.
+ */
+export interface BreakPickStrengthBreakdown {
+  speed: number;
+  heat: number;
+  position: number;
+  quality: number;
+}
+
+export interface BreakRejectedItem {
+  code: string;
+  name: string;
+  score: number;
+  reason: string;
+}
+
+export interface BreakPick {
+  rank: number;
+  code: string;
+  name: string;
+  cohort: 'd0_first' | 'd1_first';
+  /** Display score, clamped to 0..100 by the backend. */
+  score: number;
+  /** Raw sort score; can exceed 100, so never render it as a percentage. */
+  sort_score: number;
+  consecutive_boards: number;
+  price: number | null;
+  change_pct: number | null;
+  turnover_rate: number | null;
+  seal_amount_yi: number;
+  /** `HHMMSS`, e.g. `092500`. Format before rendering. */
+  first_limit_time: string;
+  break_count: number;
+  limit_up_type: string;
+  industry: string;
+  float_cap_yi: number | null;
+  first_board_strength: number | null;
+  first_board_strength_label: string;
+  strength_breakdown: BreakPickStrengthBreakdown | null;
+  board_speed_pattern: string | null;
+  shape: string;
+  concept_heat: string;
+  theme_rank: number;
+  concept_rank: number | null;
+  theme: string;
+  matched_concept: string;
+  matched: Array<{ field: string; value: unknown; lift: number; points: number; tier: string }>;
+  tier_hits: Record<string, number>;
+  explain: string;
+  em_popularity_rank?: number | null;
+  em_popularity_bucket?: string | null;
+}
+
+export interface BreakStats {
+  total: number;
+  passed: number;
+  hard_gate_blocked: number;
+  below_min_score: number;
+  cap_excluded: number;
+  filtered_non_first: number;
+  filtered_universe: number;
+  filtered_yizi: number;
+  filtered_over_cap_pool: number;
+  filtered_cap_unknown: number;
+  first_board_count: number;
+}
+
+export interface BreakRunResponse {
+  ok: boolean;
+  strategy: StrategyMeta;
+  cohort: string;
+  cap_yi: number;
+  cap_max_yuan: number;
+  cap_meta: Record<string, unknown>;
+  /** Sample day (the first-board day), `YYYYMMDD`. */
+  as_of: string;
+  /** Auction day used to decide next-day promotion, `YYYYMMDD`. */
+  auction_day: string;
+  space_dragon_label: string;
+  dragon_theme: string;
+  market_max_height: number;
+  promotion_1to2: number | null;
+  stats: BreakStats;
+  picks: BreakPick[];
+  rejected: {
+    below_min_score: BreakRejectedItem[];
+    hard_gate: BreakRejectedItem[];
+    cap_excluded: BreakRejectedItem[];
+  };
+  degraded: string[];
+  hint?: string;
+  error?: string;
+}
+
+/**
+ * Distinguish a break-1to2 payload from a board payload. Board runs have
+ * neither `cohort` nor `stats.hard_gate_blocked`.
+ */
+export function isBreakRun(body: unknown): body is BreakRunResponse {
+  if (!body || typeof body !== 'object') return false;
+  const candidate = body as { cohort?: unknown; stats?: unknown };
+  if (typeof candidate.cohort !== 'string') return false;
+  const stats = candidate.stats as { hard_gate_blocked?: unknown } | null | undefined;
+  return Boolean(stats) && typeof stats?.hard_gate_blocked === 'number';
+}
+
 export interface StrategyOverviewStrategyStat {
   picks_count: number;
   top3_explain?: string[];
@@ -127,11 +253,24 @@ export const strategyApi = {
     strategyId: string,
     limit = 6,
     boardType: BoardType = 'industry',
-  ): Promise<StrategyRunResponse> {
-    const res = await apiClient.get<StrategyRunResponse>('/api/v1/industry/strategy/run', {
-      params: { strategy_id: strategyId, limit, board_type: boardType },
-      timeout: 90_000,
-    });
+    options: { tradeDate?: string; usePopularity?: boolean } = {},
+  ): Promise<StrategyRunResponse | BreakRunResponse> {
+    const params: Record<string, string | number | boolean> = {
+      strategy_id: strategyId,
+      limit,
+      board_type: boardType,
+    };
+    // Both extras are break_1to2-only; omit them for board strategies so the
+    // request stays byte-identical to the pre-break contract.
+    if (options.tradeDate) params.trade_date = options.tradeDate;
+    if (options.usePopularity != null) params.use_popularity = options.usePopularity;
+    const res = await apiClient.get<StrategyRunResponse | BreakRunResponse>(
+      '/api/v1/industry/strategy/run',
+      {
+        params,
+        timeout: 90_000,
+      },
+    );
     return res.data;
   },
 
