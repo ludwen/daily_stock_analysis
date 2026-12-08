@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnalysisReport, MarketReviewPayload } from '../../../types/analysis';
+import { markdownToPlainText } from '../../../utils/markdown';
 import { MarketReviewReportView } from '../MarketReviewReportView';
 
 vi.mock('../../../api/history', () => ({
@@ -8,6 +9,28 @@ vi.mock('../../../api/history', () => ({
     getMarkdown: vi.fn(),
   },
 }));
+
+const writeTextMock = vi.fn().mockResolvedValue(undefined);
+let originalClipboard: Navigator['clipboard'] | undefined;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  writeTextMock.mockClear();
+  originalClipboard = navigator.clipboard;
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: writeTextMock },
+  });
+});
+
+afterEach(() => {
+  vi.runOnlyPendingTimers();
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: originalClipboard,
+  });
+  vi.useRealTimers();
+});
 
 const englishMarketReviewReport: AnalysisReport = {
   meta: {
@@ -303,5 +326,78 @@ describe('MarketReviewReportView', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看历史记录 7 运行流' }));
 
     expect(onOpenRunFlow).toHaveBeenCalledWith(7);
+  });
+
+  it('keeps the existing copy buttons and adds a portrait copy that rewrites wide tables', async () => {
+    const markdown = [
+      '## 一、盘面总览',
+      '',
+      '| 指数 | 最新 | 涨跌幅 | 开盘 |',
+      '|------|------|--------|------|',
+      '| 上证指数 | 3639.59 | +1.08% | 3600.10 |',
+      '',
+      '| 排名 | 行业板块 | 涨跌幅 |',
+      '|------|----------|--------|',
+      '| 1 | 渔业 | +6.60% |',
+    ].join('\n');
+
+    render(<MarketReviewReportView payload={combinedMarketReviewPayload} content={markdown} reportLanguage="zh" />);
+
+    // 页面渲染保持原样：宽表仍然是表格，没有被改写成竖屏列表。
+    expect(screen.getAllByRole('table').length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('columnheader', { name: '开盘' }).length).toBeGreaterThan(0);
+    expect(screen.queryByText('**上证指数**')).not.toBeInTheDocument();
+
+    const copyMarkdown = screen.getByRole('button', { name: '复制 Markdown 源码' });
+    const copyText = screen.getByRole('button', { name: '复制纯文本' });
+    const copyPortrait = screen.getByRole('button', { name: '复制竖屏版 Markdown' });
+    const clickCopy = async (button: HTMLElement) => {
+      await act(async () => {
+        fireEvent.click(button);
+        await Promise.resolve();
+      });
+    };
+    // 复制成功后 2 秒内所有复制按钮禁用并显示对勾，走完计时后恢复。
+    const finishCopyFeedback = () => {
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+    };
+
+    await clickCopy(copyMarkdown);
+    expect(writeTextMock).toHaveBeenLastCalledWith(markdown);
+    finishCopyFeedback();
+
+    await clickCopy(copyText);
+    expect(writeTextMock).toHaveBeenLastCalledWith(markdownToPlainText(markdown));
+    finishCopyFeedback();
+
+    await clickCopy(copyPortrait);
+
+    expect(writeTextMock).toHaveBeenLastCalledWith(
+      [
+        '## 一、盘面总览',
+        '',
+        '**上证指数**',
+        '',
+        '- 最新：3639.59',
+        '- 涨跌幅：+1.08%',
+        '- 开盘：3600.10',
+        '',
+        '| 排名 | 行业板块 | 涨跌幅 |',
+        '|------|----------|--------|',
+        '| 1 | 渔业 | +6.60% |',
+      ].join('\n'),
+    );
+    expect(copyPortrait.querySelector('svg.text-success')).not.toBeNull();
+    expect(copyPortrait).toBeDisabled();
+    expect(copyMarkdown).toBeDisabled();
+    expect(copyText).toBeDisabled();
+
+    finishCopyFeedback();
+
+    expect(copyPortrait).not.toBeDisabled();
+    expect(copyMarkdown).not.toBeDisabled();
+    expect(copyText).not.toBeDisabled();
   });
 });

@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Clipboard, FileText, Gauge, Layers, ShieldAlert, TrendingUp, WalletCards, Workflow } from 'lucide-react';
+import { BarChart3, Clipboard, FileText, Gauge, Layers, ShieldAlert, Smartphone, TrendingUp, WalletCards, Workflow } from 'lucide-react';
 import { historyApi } from '../../api/history';
 import { formatUiText, UI_TEXT } from '../../i18n/uiText';
 import type {
@@ -9,7 +9,7 @@ import type {
   MarketReviewPayloadSection,
   ReportLanguage,
 } from '../../types/analysis';
-import { markdownToPlainText } from '../../utils/markdown';
+import { markdownToPlainText, markdownToPortrait } from '../../utils/markdown';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { Card } from '../common';
 import { Tooltip } from '../common/Tooltip';
@@ -26,7 +26,15 @@ interface MarketReviewReportViewProps {
   onOpenRunFlow?: (recordId: number) => void;
 }
 
-type CopyType = 'markdown' | 'text';
+type CopyType = 'markdown' | 'text' | 'portrait';
+
+const COPY_FORMATTERS: Record<CopyType, (markdown: string) => string> = {
+  markdown: (markdown) => markdown,
+  text: markdownToPlainText,
+  // 竖屏版：宽表按行改写为纵向列表，便于粘贴到公众号等 Markdown 排版工具后在手机上阅读。
+  portrait: markdownToPortrait,
+};
+
 type LoadedMarkdown = {
   recordId: number;
   content: string;
@@ -437,8 +445,7 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
       return;
     }
     try {
-      const value = type === 'markdown' ? content : markdownToPlainText(content);
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(COPY_FORMATTERS[type](content));
       setCopiedType(type);
       window.setTimeout(() => setCopiedType(null), 2000);
     } catch (err) {
@@ -511,44 +518,31 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
                 </span>
               </Tooltip>
             ) : null}
-            <Tooltip content={text.copyMarkdownSource}>
-              <span className="inline-flex">
-                <button
-                  type="button"
-                  onClick={() => void handleCopy('markdown')}
-                  disabled={isLoading || !content || copiedType !== null}
-                  className="home-surface-button flex h-10 w-10 items-center justify-center rounded-lg text-secondary-text hover:text-foreground disabled:opacity-50"
-                  aria-label={text.copyMarkdownSource}
-                >
-                  {copiedType === 'markdown' ? (
-                    <svg className="h-5 w-5 text-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                    </svg>
-                  ) : (
-                    <Clipboard className="h-5 w-5" aria-hidden="true" />
-                  )}
-                </button>
-              </span>
-            </Tooltip>
-            <Tooltip content={text.copyPlainText}>
-              <span className="inline-flex">
-                <button
-                  type="button"
-                  onClick={() => void handleCopy('text')}
-                  disabled={isLoading || !content || copiedType !== null}
-                  className="home-surface-button flex h-10 w-10 items-center justify-center rounded-lg text-secondary-text hover:text-foreground disabled:opacity-50"
-                  aria-label={text.copyPlainText}
-                >
-                  {copiedType === 'text' ? (
-                    <svg className="h-5 w-5 text-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                    </svg>
-                  ) : (
-                    <FileText className="h-5 w-5" aria-hidden="true" />
-                  )}
-                </button>
-              </span>
-            </Tooltip>
+            {([
+              ['markdown', text.copyMarkdownSource, Clipboard],
+              ['text', text.copyPlainText, FileText],
+              ['portrait', text.copyPortraitMarkdown, Smartphone],
+            ] as const).map(([type, label, Icon]) => (
+              <Tooltip key={type} content={label}>
+                <span className="inline-flex">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(type)}
+                    disabled={isLoading || !content || copiedType !== null}
+                    className="home-surface-button flex h-10 w-10 items-center justify-center rounded-lg text-secondary-text hover:text-foreground disabled:opacity-50"
+                    aria-label={label}
+                  >
+                    {copiedType === type ? (
+                      <svg className="h-5 w-5 text-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                      </svg>
+                    ) : (
+                      <Icon className="h-5 w-5" aria-hidden="true" />
+                    )}
+                  </button>
+                </span>
+              </Tooltip>
+            ))}
           </div>
         </div>
       </Card>
