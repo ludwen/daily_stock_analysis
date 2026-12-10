@@ -83,7 +83,6 @@ def build_market_review_runtime(
     """
     Build shared NotificationService, GeminiAnalyzer and SearchService instances.
     """
-    from src.analyzer import GeminiAnalyzer
     from src.notification import NotificationService
     from src.search_service import SearchService
 
@@ -110,7 +109,18 @@ def build_market_review_runtime(
             news_strategy_profile=getattr(config, "news_strategy_profile", "short"),
         )
 
-    analyzer = None
+    analyzer = build_market_review_llm_analyzer(config)
+    return notifier, analyzer, search_service
+
+
+def build_market_review_llm_analyzer(config: Config) -> Any:
+    """Build the shared GeminiAnalyzer when an LLM runtime is configured, else ``None``.
+
+    Used by the market-review runtime and by on-demand re-renders (article variant)
+    that need the model but not the notification/search services.
+    """
+    from src.analyzer import GeminiAnalyzer
+
     if has_configured_llm_runtime(config):
         analyzer = GeminiAnalyzer(config=config)
         backend_error = _get_analyzer_generation_backend_config_error(analyzer)
@@ -118,12 +128,12 @@ def build_market_review_runtime(
             logger.error("AI analyzer generation backend configuration error: %s", backend_error)
         elif not analyzer.is_available():
             logger.warning("AI analyzer unavailable after initialization, please check LLM configuration")
-            analyzer = None
-    else:
-        backend_error = _get_config_generation_backend_error(config)
-        if backend_error is not None:
-            logger.error("AI analyzer generation backend configuration error: %s", backend_error)
-        else:
-            logger.warning("No LLM model configuration detected, generating report using template only")
+            return None
+        return analyzer
 
-    return notifier, analyzer, search_service
+    backend_error = _get_config_generation_backend_error(config)
+    if backend_error is not None:
+        logger.error("AI analyzer generation backend configuration error: %s", backend_error)
+    else:
+        logger.warning("No LLM model configuration detected, generating report using template only")
+    return None

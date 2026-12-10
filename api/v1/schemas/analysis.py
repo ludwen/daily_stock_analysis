@@ -13,7 +13,7 @@
 from typing import Optional, List, Any, Literal
 from enum import Enum
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from src.utils.analysis_metadata import SELECTION_SOURCE_PATTERN
 from src.utils.market_review_region import normalize_market_review_region_strict
 
@@ -149,6 +149,47 @@ class MarketReviewRequest(BaseModel):
         if value is None:
             return None
         return normalize_market_review_region_strict(value)
+
+
+class MarketReviewArticleRequest(BaseModel):
+    """Rewrite a finished market review as a phone-first article (same facts, prose form)."""
+
+    content: Optional[str] = Field(
+        None,
+        min_length=1,
+        description="已完成的大盘复盘 Markdown 原文；与 record_id 至少提供一个",
+    )
+    record_id: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=128,
+        description="已保存的大盘复盘记录 ID（主键或 query_id）；未传 content 时按此读取原文",
+    )
+    region: Optional[Literal["cn", "hk", "us", "jp", "kr", "tw"]] = Field(
+        None,
+        description="原文对应的市场，仅用于文章口径提示；未传时按 cn 处理",
+        examples=["cn"],
+    )
+    report_language: Optional[Literal["zh", "en", "ko"]] = Field(
+        None,
+        validation_alias=AliasChoices("report_language", "reportLanguage"),
+        description="文章输出语言；未传时使用全局 REPORT_LANGUAGE",
+    )
+
+    @model_validator(mode="after")
+    def require_source(self) -> "MarketReviewArticleRequest":
+        if not (self.content or "").strip() and not self.record_id:
+            raise ValueError("content or record_id is required")
+        return self
+
+
+class MarketReviewArticleResponse(BaseModel):
+    """Article-variant rewrite result."""
+
+    content: str = Field(..., description="公众号风格的 Markdown 文章")
+    title: str = Field(..., description="文章标题（不含 # 前缀）")
+    language: str = Field(..., description="实际输出语言", examples=["zh"])
+    source: str = Field(..., description="原文来源：request 或 record", examples=["request"])
 
 
 class MarketReviewAccepted(BaseModel):

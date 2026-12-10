@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { analysisApi } from '../../../api/analysis';
 import type { AnalysisReport, MarketReviewPayload } from '../../../types/analysis';
 import { markdownToPlainText } from '../../../utils/markdown';
 import { MarketReviewReportView } from '../MarketReviewReportView';
@@ -9,6 +10,14 @@ vi.mock('../../../api/history', () => ({
     getMarkdown: vi.fn(),
   },
 }));
+
+vi.mock('../../../api/analysis', () => ({
+  analysisApi: {
+    generateMarketReviewArticle: vi.fn(),
+  },
+}));
+
+const generateArticleMock = vi.mocked(analysisApi.generateMarketReviewArticle);
 
 const writeTextMock = vi.fn().mockResolvedValue(undefined);
 let originalClipboard: Navigator['clipboard'] | undefined;
@@ -24,6 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   vi.runOnlyPendingTimers();
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
@@ -399,5 +409,83 @@ describe('MarketReviewReportView', () => {
     expect(copyPortrait).not.toBeDisabled();
     expect(copyMarkdown).not.toBeDisabled();
     expect(copyText).not.toBeDisabled();
+  });
+
+  it('rewrites the on-screen recap into a WeChat article from the article button', async () => {
+    vi.useRealTimers();
+    generateArticleMock.mockReset();
+    generateArticleMock.mockResolvedValue({
+      content: '## 普涨式风险偏好释放日\n\n科创50一枝独秀。',
+      title: '公众号版',
+      language: 'zh',
+      source: 'request',
+    });
+    const markdown = '## 2026-12-08 大盘复盘\n\n### 一、盘面总览\n\n正文';
+
+    render(
+      <MarketReviewReportView
+        payload={combinedMarketReviewPayload}
+        content={markdown}
+        recordId={7}
+        reportLanguage="zh"
+      />,
+    );
+
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '生成公众号版' }));
+
+      expect(await screen.findByText('科创50一枝独秀。')).toBeInTheDocument();
+      expect(screen.getByText('公众号版')).toBeInTheDocument();
+      // Combined "cn,hk" payloads are not a valid single region for the rewrite endpoint.
+      expect(generateArticleMock).toHaveBeenCalledWith({ content: markdown, recordId: 7, reportLanguage: 'zh' });
+      expect(generateArticleMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useFakeTimers();
+    }
+  });
+
+  it('surfaces article generation failures with a retry action instead of breaking the report', async () => {
+    vi.useRealTimers();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    generateArticleMock.mockReset();
+    generateArticleMock.mockRejectedValue(new Error('LLM 未配置或不可用'));
+    const markdown = '## 2026-12-08 大盘复盘\n\n正文';
+    const singleMarketPayload: MarketReviewPayload = {
+      ...combinedMarketReviewPayload,
+      region: 'cn',
+      markets: undefined,
+    };
+
+    try {
+      render(
+        <MarketReviewReportView
+          payload={singleMarketPayload}
+          content={markdown}
+          reportLanguage="zh"
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '生成公众号版' }));
+
+      expect(await screen.findByText(/LLM 未配置或不可用/)).toBeInTheDocument();
+      expect(generateArticleMock).toHaveBeenCalledWith({ content: markdown, region: 'cn', reportLanguage: 'zh' });
+      expect(screen.getByRole('button', { name: '重新生成' })).toBeInTheDocument();
+      expect(screen.getByTestId('market-review-report')).toBeInTheDocument();
+    } finally {
+      consoleError.mockRestore();
+      vi.useFakeTimers();
+    }
+  });
+
+  it('hides the article button until recap content is available', () => {
+    render(
+      <MarketReviewReportView
+        payload={combinedMarketReviewPayload}
+        content="   "
+        reportLanguage="zh"
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: '生成公众号版' })).not.toBeInTheDocument();
   });
 });

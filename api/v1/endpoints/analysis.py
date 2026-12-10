@@ -30,7 +30,7 @@ from typing import Optional, Union, Dict, Any
 from fastapi import APIRouter, HTTPException, Depends, Query, Body
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from api.deps import get_config_dep
+from api.deps import get_config_dep, get_database_manager
 from api.v1.errors import api_error
 from api.v1.schemas.analysis import (
     AnalyzeRequest,
@@ -46,6 +46,8 @@ from api.v1.schemas.analysis import (
     DuplicateTaskErrorResponse,
     MarketReviewRequest,
     MarketReviewAccepted,
+    MarketReviewArticleRequest,
+    MarketReviewArticleResponse,
 )
 from api.v1.schemas.common import ErrorResponse
 from api.v1.schemas.history import (
@@ -66,8 +68,13 @@ from src.core.market_review_lock import (
     try_acquire_market_review_lock as _try_acquire_market_review_lock,
 )
 from src.core.market_review_runtime import (
+    build_market_review_llm_analyzer as _runtime_build_market_review_llm_analyzer,
     build_market_review_runtime as _runtime_build_market_review_runtime,
 )
+from src.llm.generation_backend import GenerationError
+from src.market_analyzer import MarketAnalyzer
+from src.services.history_service import HistoryService, MarkdownReportGenerationError
+from src.storage import DatabaseManager
 from src.analysis_context_pack_overview import (
     extract_analysis_context_pack_overview,
     sanitize_context_snapshot_for_api,
@@ -719,6 +726,67 @@ def trigger_market_review(
         region=effective_region,
         task_id=task.task_id,
         trace_id=_get_task_trace_id(task),
+    )
+
+
+@router.post(
+    "/market-review/article",
+    response_model=MarketReviewArticleResponse,
+    responses={
+        400: {"description": "缺少复盘原文", "model": ErrorResponse},
+        404: {"description": "复盘记录不存在", "model": ErrorResponse},
+        503: {"description": "LLM 未配置、不可用或返回为空", "model": ErrorResponse},
+        500: {"description": "生成失败", "model": ErrorResponse},
+    },
+    summary="把大盘复盘改写为公众号版",
+    description=(
+        "对一份已完成的大盘复盘做同事实的二次渲染：面向手机竖屏阅读的叙事文章，"
+        "去掉勾选项、系统口吻与具体仓位数字。同步返回，单次 LLM 调用，不写入历史记录。"
+    ),
+)
+def generate_market_review_article(
+    request: MarketReviewArticleRequest,
+    config: Config = Depends(get_config_dep),
+    db_manager: DatabaseManager = Depends(get_database_manager),
+) -> MarketReviewArticleResponse:
+    """Rewrite a finished market review as a WeChat-style article without re-fetching market data."""
+    runtime_config = _with_request_report_language(config, request.report_language)
+    source = (request.content or "").strip()
+    source_kind = "request"
+    if not source:
+        try:
+            source = (HistoryService(db_manager).get_markdown_report(request.record_id or "") or "").strip()
+        except MarkdownReportGenerationError as exc:
+            raise api_error(404, "market_review_record_unavailable", f"无法读取该复盘记录：{exc}")
+        source_kind = "record"
+        if not source:
+            raise api_error(404, "market_review_record_not_found", "未找到对应的大盘复盘记录")
+
+    region = request.region or "cn"
+    market_analyzer = MarketAnalyzer(
+        analyzer=_runtime_build_market_review_llm_analyzer(runtime_config),
+        region=region,
+        config=runtime_config,
+    )
+    source_title = MarketAnalyzer._extract_report_title(source)
+    try:
+        article = market_analyzer.generate_article_review(source, title=source_title)
+    except GenerationError as exc:
+        raise api_error(503, "llm_backend_unavailable", f"生成后端不可用：{exc}")
+    except Exception as exc:
+        logger.exception(
+            "[MarketReview] component=market_review action=generate_article status=failed error=%s",
+            exc,
+        )
+        raise api_error(500, "market_review_article_failed", f"生成公众号版失败：{exc}")
+    if not article:
+        raise api_error(503, "llm_not_configured", "未配置可用的 LLM，无法生成公众号版")
+
+    return MarketReviewArticleResponse(
+        content=article,
+        title=MarketAnalyzer._extract_report_title(article) or source_title,
+        language=market_analyzer._get_output_language(),
+        source=source_kind,
     )
 
 

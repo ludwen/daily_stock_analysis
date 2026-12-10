@@ -7,6 +7,8 @@ import type {
   AnalyzeAsyncResponse,
   AnalysisReport,
   MarketReviewAccepted,
+  MarketReviewArticle,
+  MarketReviewArticleRequest,
   MarketReviewRequest,
   TaskStatus,
   TaskListResponse,
@@ -122,6 +124,26 @@ export const analysisApi = {
     }
 
     return toCamelCase<MarketReviewAccepted>(response.data);
+  },
+
+  /**
+   * Rewrite a saved (or pasted) market recap into a WeChat-article style variant.
+   * Single synchronous LLM pass, hence the longer timeout than the client default.
+   */
+  generateMarketReviewArticle: async (data: MarketReviewArticleRequest = {}): Promise<MarketReviewArticle> => {
+    const content = data.content?.trim();
+    const response = await apiClient.post<Record<string, unknown>>(
+      '/api/v1/analysis/market-review/article',
+      {
+        ...(content ? { content } : {}),
+        ...(data.recordId !== undefined ? { record_id: String(data.recordId) } : {}),
+        region: data.region,
+        report_language: data.reportLanguage,
+      },
+      { timeout: 180000 }
+    );
+
+    return toCamelCase<MarketReviewArticle>(response.data);
   },
 
   /**

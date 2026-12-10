@@ -4059,7 +4059,10 @@ class TestMarketAnalyzerBypassFix:
         assert "### 一、盘面总览" in result
         assert "今日美股市场整体呈现**小幅下跌**态势" in result
         assert "### 6. Strategy Framework" not in result
-        assert "### 六、策略框架" in result
+        # zh fallback folds the strategy framework into the dynamic-numbered 明日交易计划 section
+        assert "### 三、明日交易计划" in result
+        assert "**趋势结构**" in result
+        assert "### 六、策略框架" not in result
         assert "### 1. Market Summary" not in result
         assert "US Market Recap" not in result
 
@@ -4147,7 +4150,8 @@ Sector text.
         assert "- **Market Signal**: 66/100 (constructive, risk-on)" in result
         assert "- **Breadth**: Advancers 3200 / Decliners 1800 / Flat 100;" in result
         assert "Turnover 14567 (CNY 100m)" in result
-        assert "| Index | Last | Change % | Open | High | Low | Amplitude | Turnover (CNY 100m) |" in result
+        assert "| Index | Last | Change % | Amplitude | Turnover (CNY 100m) |" in result
+        assert "| Index | Open | High | Low |" in result
         assert "#### Leading Industry Sectors" in result
         assert "| 1 | AI算力 | +3.25% |" in result
         assert "#### Lagging Industry Sectors" in result
@@ -4216,8 +4220,12 @@ Sector text.
         assert "操作建议" in result
         assert "盘面温度" not in result
         assert "| 上涨/下跌/平盘 | 3200 / 1800 / 100 |" in result
-        assert "| 指数 | 最新 | 涨跌幅 | 开盘 | 最高 | 最低 | 振幅 | 成交额(亿) |" in result
-        assert "| 上证指数 | 3300.00 | 🟢 +0.36% | 3288.00 | 3312.00 | 3276.00 | 1.10% | 1450 |" in result
+        # Portrait-friendly split: price/turnover table + intraday/20D range table (<=5 columns each)
+        assert "| 指数 | 最新 | 涨跌幅 | 振幅 | 成交额(亿) |" in result
+        assert "| 上证指数 | 3300.00 | 🟢 +0.36% | 1.10% | 1450 |" in result
+        assert "| 指数 | 开盘 | 最高 | 最低 |" in result
+        assert "| 上证指数 | 3288.00 | 3312.00 | 3276.00 |" in result
+        assert "| 开盘 | 最高 | 最低 | 振幅 |" not in result
         assert "#### 行业板块领涨 Top 5" in result
         assert "| 1 | AI算力 | +3.25% |" in result
         assert "#### 近三日市场线索" not in result

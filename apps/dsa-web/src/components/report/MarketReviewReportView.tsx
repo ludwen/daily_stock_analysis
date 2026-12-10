@@ -1,10 +1,11 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Clipboard, FileText, Gauge, Layers, ShieldAlert, Smartphone, TrendingUp, WalletCards, Workflow } from 'lucide-react';
+import { BarChart3, Clipboard, FileText, Gauge, Layers, Newspaper, ShieldAlert, Smartphone, TrendingUp, WalletCards, Workflow } from 'lucide-react';
 import { historyApi } from '../../api/history';
 import { formatUiText, UI_TEXT } from '../../i18n/uiText';
 import type {
   AnalysisReport,
+  MarketReviewArticleRequest,
   MarketReviewPayload,
   MarketReviewPayloadSection,
   ReportLanguage,
@@ -13,6 +14,7 @@ import { markdownToPlainText, markdownToPortrait } from '../../utils/markdown';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { Card } from '../common';
 import { Tooltip } from '../common/Tooltip';
+import { MarketReviewArticleDrawer } from './MarketReviewArticleDrawer';
 import { ReportMarkdownBody } from './ReportMarkdownBody';
 import { ShareImageButton } from './ShareImageButton';
 
@@ -384,6 +386,7 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
   const [loadedMarkdown, setLoadedMarkdown] = useState<LoadedMarkdown | null>(null);
   const [loadError, setLoadError] = useState<LoadError | null>(null);
   const [copiedType, setCopiedType] = useState<CopyType | null>(null);
+  const [articleDrawerOpen, setArticleDrawerOpen] = useState(false);
   const summary = report?.summary;
   const meta = report?.meta;
   const contextPayload = report?.details?.contextSnapshot?.marketReviewPayload;
@@ -394,6 +397,25 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
   const hasStructuredContent = Boolean(marketReviewPayload?.sections?.length || marketReviewPayload?.markets);
   const isLoading = Boolean(recordId && !providedContent && !hasStructuredContent && loadedMarkdown?.recordId !== recordId && !error);
   const displayTitle = marketReviewPayload?.rootTitle || marketReviewPayload?.title || meta?.stockName || 'Market Review';
+  // Article rewrite input: what is on screen (content) wins; otherwise the server falls back to the saved record.
+  // Combined multi-market payloads carry "cn,hk"-style regions, which the rewrite endpoint does not accept.
+  const articleRequest = useMemo(
+    () => {
+      const trimmed = content.trim();
+      if (!trimmed) {
+        return null;
+      }
+      const region = marketReviewPayload?.region;
+      const singleRegion = region && !region.includes(',') ? region : undefined;
+      return {
+        content: trimmed,
+        ...(recordId !== undefined && { recordId }),
+        ...(singleRegion && { region: singleRegion as MarketReviewArticleRequest['region'] }),
+        reportLanguage: normalizedReportLanguage,
+      };
+    },
+    [content, marketReviewPayload?.region, normalizedReportLanguage, recordId],
+  );
   const structuredContent = useMemo(
     () => stripTopHeading(content, displayTitle),
     [content, displayTitle],
@@ -504,6 +526,21 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
               reportTitle={displayTitle}
               reportLanguage={reportLanguage}
             />
+            {articleRequest ? (
+              <Tooltip content={text.generateArticle}>
+                <span className="inline-flex">
+                  <button
+                    type="button"
+                    onClick={() => setArticleDrawerOpen(true)}
+                    disabled={isLoading}
+                    className="home-surface-button flex h-10 w-10 items-center justify-center rounded-lg text-secondary-text hover:text-foreground disabled:opacity-50"
+                    aria-label={text.generateArticle}
+                  >
+                    <Newspaper className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </span>
+              </Tooltip>
+            ) : null}
             {canOpenRunFlow ? (
               <Tooltip content={runFlowText['runFlow.open']}>
                 <span className="inline-flex">
@@ -736,6 +773,15 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
           ))}
         </div>
       )}
+
+      {articleRequest ? (
+        <MarketReviewArticleDrawer
+          isOpen={articleDrawerOpen}
+          onClose={() => setArticleDrawerOpen(false)}
+          request={articleRequest}
+          reportLanguage={normalizedReportLanguage}
+        />
+      ) : null}
     </div>
   );
 };

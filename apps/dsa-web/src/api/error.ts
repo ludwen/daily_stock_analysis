@@ -423,7 +423,7 @@ export function parseApiError(error: unknown): ParsedApiError {
     });
   }
 
-  const noConfiguredLlm = (
+  const noConfiguredLlm = errorCode === 'llm_not_configured' || (
     includesAny(matchText, ['all llm models failed']) && includesAny(matchText, ['last error: none'])
   ) || includesAny(matchText, [
     'no llm configured',

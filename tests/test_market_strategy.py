@@ -61,10 +61,17 @@ class TestMarketAnalyzerStrategyPrompt(unittest.TestCase):
             ):
                 analyzer = MarketAnalyzer(region=region)
                 prompt = analyzer._build_review_prompt(MarketOverview(date="2026-02-24"), [])
+                prompt_with_news = analyzer._build_review_prompt(
+                    MarketOverview(date="2026-02-24"),
+                    [{"title": "Nikkei closes higher", "snippet": "", "source": "nhk", "published_date": "", "url": ""}],
+                )
 
             self.assertIn(f"professional {market_scope_name} analyst", prompt)
             self.assertIn("## Data Limits", prompt)
-            self.assertIn("### 3. News Catalysts", prompt)
+            # No news -> no placeholder News Catalysts section at all
+            self.assertNotIn("### 3. News Catalysts", prompt)
+            self.assertIn("omit the News Catalysts section entirely", prompt)
+            self.assertIn("### 3. News Catalysts", prompt_with_news)
             self.assertNotIn("### 3. Fund Flows", prompt)
             self.assertNotIn("### 4. Sector Highlights", prompt)
             self.assertNotIn("Interpret what turnover, participation, and flow signals imply", prompt)
@@ -94,15 +101,25 @@ class TestMarketAnalyzerStrategyPrompt(unittest.TestCase):
             ):
                 analyzer = MarketAnalyzer(region=region)
                 prompt = analyzer._build_review_prompt(MarketOverview(date="2026-02-24"), [])
+                prompt_with_news = analyzer._build_review_prompt(
+                    MarketOverview(date="2026-02-24"),
+                    [{"title": "日经225收涨", "snippet": "", "source": "nhk", "published_date": "", "url": ""}],
+                )
 
             self.assertIn(f"专业的{market_scope_name}分析师", prompt)
             self.assertIn(f"结构化的{market_scope_name}大盘复盘报告", prompt)
             self.assertIn(f"## 2026-02-24 {market_scope_name}大盘复盘", prompt)
             self.assertIn("## 数据边界", prompt)
-            self.assertIn("### 三、消息催化", prompt)
+            # No news -> no placeholder 消息催化 section; strategy follows 板块/指数 directly
+            self.assertNotIn("### 三、消息催化", prompt)
+            self.assertIn("不要输出“消息催化”段", prompt)
+            self.assertIn("### 三、明日交易计划", prompt)
+            self.assertIn("### 三、消息催化", prompt_with_news)
+            self.assertIn("### 四、明日交易计划", prompt_with_news)
             self.assertIn(strategy_title, prompt)
             self.assertNotIn("### 三、板块主线", prompt)
             self.assertNotIn("### 四、资金与情绪", prompt)
+            self.assertNotIn("### 七、风险提示", prompt)
             self.assertNotIn("解读成交额、涨跌停结构、市场宽度", prompt)
             self.assertNotIn("A/H/美股市场分析师", prompt)
 

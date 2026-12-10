@@ -42,6 +42,21 @@ export interface MarketReviewAccepted {
   taskId?: string;
 }
 
+export interface MarketReviewArticleRequest {
+  /** Raw recap markdown to rewrite; omit together with recordId to reuse the latest saved recap. */
+  content?: string;
+  recordId?: number;
+  region?: MarketReviewRegion;
+  reportLanguage?: ReportLanguage;
+}
+
+export interface MarketReviewArticle {
+  content: string;
+  title: string;
+  language: ReportLanguage | string;
+  source: 'request' | 'record' | string;
+}
+
 // ============ Report Types ============
 
 export type ReportLanguage = 'zh' | 'en' | 'ko';
@@ -259,9 +274,12 @@ export interface MarketReviewIndex {
   open?: number;
   high?: number;
   low?: number;
+  prevClose?: number;
   volume?: number;
   amount?: number;
   amplitude?: number;
+  high20d?: number | null;
+  low20d?: number | null;
 }
 
 export interface MarketReviewBreadth {
@@ -272,6 +290,10 @@ export interface MarketReviewBreadth {
   limitDownCount?: number;
   totalAmount?: number;
   turnoverUnit?: string;
+  prevTotalAmount?: number;
+  prevTradeDate?: string;
+  turnoverChangePct?: number | null;
+  turnoverSource?: string;
 }
 
 export interface MarketReviewPayload {
